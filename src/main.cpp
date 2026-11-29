@@ -2,39 +2,11 @@
 #include <LittleFS.h>
 #include <stdarg.h>
 #include "ble_bridge.h"
+#include "board.h"   // W/H, BOARD_* flags, power/brightness/touch wrappers
 #include "data.h"
 #include "buddy.h"
 
 M5Canvas spr = M5Canvas(&M5.Lcd);
-
-// ──────────────── board compat ────────────────
-// Thin wrappers translating the original M5StickCPlus AXP/Beep/Rtc/LED
-// idioms to M5Unified, so the rest of main.cpp reads close to the
-// original. ScreenBreath(7..15) on AXP192 becomes Display brightness
-// 0..255.
-static inline void boardBrightness(uint8_t v) {
-  // Legacy callsites pass 8 (dim), 20..100 (five normal levels). Map to 0..255.
-  uint8_t b = (v <= 10) ? 24 : ((uint16_t)v * 255U / 100U);
-  M5.Display.setBrightness(b);
-}
-static inline void boardLcdSleep(bool off) {
-  if (off) { M5.Display.setBrightness(0); M5.Display.sleep(); }
-  else     { M5.Display.wakeup(); }
-}
-static inline int boardUsbMilliVolts() {
-  int mv = M5.Power.getVBUSVoltage();
-  return mv > 0 ? mv : 0;
-}
-static inline bool boardOnUsb() {
-  // VBUS voltage first — clean when it works. M5StickS3 reads it via I2C
-  // from the PM1 chip (reg 0x24/0x25), which occasionally glitches to 0.
-  if (boardUsbMilliVolts() > 3500) return true;
-  // M5Unified hardcodes getBatteryCurrent() to 0 on ESP32-S3, so the
-  // ground truth is the dedicated charging-status pin PM1_G0 exposed via
-  // isCharging(). Falls to is_discharging once the cell is topped off,
-  // so keep the VBUS check as the primary signal.
-  return M5.Power.isCharging() == m5::Power_Class::is_charging;
-}
 
 // Advertise as "Claude-XXXX" (last two BT MAC bytes) so multiple sticks
 // in one room are distinguishable in the desktop picker. Name persists in
@@ -49,8 +21,8 @@ static void startBt() {
 
 #include "character.h"
 #include "stats.h"
-const int W = 135, H = 240;
-const int CX = W / 2;
+// W, H and CX come from board.h (135x240 portrait on the StampS3,
+// 320x240 landscape on the Core2).
 const int CY_BASE = 120;
 // StickS3 has no discrete red LED — the legacy blink-on-attention UX is a
 // no-op on this board. Set to -1 so pinMode/digitalWrite calls are gated.
@@ -134,7 +106,7 @@ static bool isFaceDown() {
   return az < -0.7f && fabsf(ax) < 0.5f && fabsf(ay) < 0.5f;
 }
 
-static void applyBrightness() { boardBrightness(20 + brightLevel * 20); }
+static void applyBrightness() { boardSetBrightness(20 + brightLevel * 20); }
 
 static void wake() {
   lastInteractMs = millis();
@@ -207,7 +179,9 @@ static void applySetting(uint8_t idx) {
     case 3: s.wifi = !s.wifi; break;   // stored only — no WiFi stack linked
     case 4: s.led = !s.led; break;
     case 5: s.hud = !s.hud; break;
-    case 6: s.clockRot = (s.clockRot + 1) % 3; break;
+    // Wide panels have no rotation choice to make, so that row only cycles
+    // the two states they have.
+    case 6: s.clockRot = (s.clockRot + 1) % (BOARD_PORTRAIT_PANEL ? 3 : 2); break;
     case 7: nextPet(); return;
     case 8: resetOpen = true; resetSel = 0; resetConfirmIdx = 0xFF; return;
     case 9: settingsOpen = false; characterInvalidate(); return;
@@ -286,11 +260,25 @@ static void drawMenuHints(const Palette& p, int mx, int mw, int hy,
   spr.setCursor(x, hy); spr.print(rightLbl);
   x += strlen(rightLbl) * 6 + 4;
   spr.fillTriangle(x, hy, x, hy + 6, x + 5, hy + 3, p.textDim);
+  if (BOARD_HAS_TOUCH) {
+    // Third hint slot on the right of the rule: taps work everywhere a row
+    // is drawn, so say it once per panel instead of in the help page.
+    spr.setCursor(mx + mw - 6 - 4 * 6, hy);
+    spr.print("tap");
+  }
+}
+
+// Row geometry shared by the three panels: the label baseline and the touch
+// target for the row. Registering the target while drawing is what keeps the
+// hit area from drifting away from the pixels.
+static int panelRowY(int my, int i) { return my + 8 + i * MENU_ROW_H; }
+static void panelRowHot(int mx, int my, int mw, int i, HitId hit) {
+  hotAdd(mx + 4, panelRowY(my, i) - 2, mw - 8, MENU_ROW_H, hit, (uint8_t)i);
 }
 
 static void drawSettings() {
   const Palette& p = characterPalette();
-  int mw = 118, mh = 16 + SETTINGS_N * 14 + MENU_HINT_H;
+  int mw = PANEL_W, mh = 16 + SETTINGS_N * MENU_ROW_H + MENU_HINT_H;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   spr.fillRoundRect(mx, my, mw, mh, 4, PANEL);
   spr.drawRoundRect(mx, my, mw, mh, 4, p.textDim);
@@ -299,11 +287,12 @@ static void drawSettings() {
   bool vals[] = { s.sound, s.bt, s.wifi, s.led, s.hud };
   for (int i = 0; i < SETTINGS_N; i++) {
     bool sel = (i == settingsSel);
+    panelRowHot(mx, my, mw, i, HIT_SETTING);
     spr.setTextColor(sel ? p.text : p.textDim, PANEL);
-    spr.setCursor(mx + 6, my + 8 + i * 14);
+    spr.setCursor(mx + 6, panelRowY(my, i));
     spr.print(sel ? "> " : "  ");
     spr.print(settingsItems[i]);
-    spr.setCursor(mx + mw - 36, my + 8 + i * 14);
+    spr.setCursor(mx + mw - 36, panelRowY(my, i));
     spr.setTextColor(p.textDim, PANEL);
     if (i == 0) {
       spr.printf("%u/4", brightLevel);
@@ -311,8 +300,13 @@ static void drawSettings() {
       spr.setTextColor(vals[i-1] ? GREEN : p.textDim, PANEL);
       spr.print(vals[i-1] ? " on" : "off");
     } else if (i == 6) {
-      static const char* const RN[] = { "auto", "port", "land" };
-      spr.print(RN[s.clockRot]);
+      // StampS3: the clock flips to landscape when the stick is laid on its
+      // side. The Core2 is already wide, so its slot is a plain on/off for
+      // the charging clock face (a stale NVS value of 2 lands back on auto).
+      static const char* const RN[]  = { "auto", "port", "land" };
+      static const char* const WIDE[] = { "auto", "off" };
+      spr.print(BOARD_PORTRAIT_PANEL ? RN[s.clockRot]
+                                     : WIDE[s.clockRot > 1 ? 0 : s.clockRot]);
     } else if (i == 7) {
       uint8_t total = buddySpeciesCount() + (gifAvailable ? 1 : 0);
       uint8_t pos   = buddyMode ? buddySpeciesIdx() + 1 : total;
@@ -324,15 +318,16 @@ static void drawSettings() {
 
 static void drawReset() {
   const Palette& p = characterPalette();
-  int mw = 118, mh = 16 + RESET_N * 14 + MENU_HINT_H;
+  int mw = PANEL_W, mh = 16 + RESET_N * MENU_ROW_H + MENU_HINT_H;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   spr.fillRoundRect(mx, my, mw, mh, 4, PANEL);
   spr.drawRoundRect(mx, my, mw, mh, 4, HOT);
   spr.setTextSize(1);
   for (int i = 0; i < RESET_N; i++) {
     bool sel = (i == resetSel);
+    panelRowHot(mx, my, mw, i, HIT_RESET);
     spr.setTextColor(sel ? p.text : p.textDim, PANEL);
-    spr.setCursor(mx + 6, my + 8 + i * 14);
+    spr.setCursor(mx + 6, panelRowY(my, i));
     spr.print(sel ? "> " : "  ");
     bool armed = (i == resetConfirmIdx) &&
                  (int32_t)(millis() - resetConfirmUntil) < 0;
@@ -345,7 +340,7 @@ static void drawReset() {
 void menuConfirm() {
   switch (menuSel) {
     case 0: settingsOpen = true; menuOpen = false; settingsSel = 0; break;
-    case 1: M5.Power.powerOff(); break;
+    case 1: boardPowerOff(); break;
     case 2:
     case 3:
       menuOpen = false;
@@ -361,15 +356,16 @@ void menuConfirm() {
 
 void drawMenu() {
   const Palette& p = characterPalette();
-  int mw = 118, mh = 16 + MENU_N * 14 + MENU_HINT_H;
+  int mw = PANEL_W, mh = 16 + MENU_N * MENU_ROW_H + MENU_HINT_H;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   spr.fillRoundRect(mx, my, mw, mh, 4, PANEL);
   spr.drawRoundRect(mx, my, mw, mh, 4, p.textDim);
   spr.setTextSize(1);
   for (int i = 0; i < MENU_N; i++) {
     bool sel = (i == menuSel);
+    panelRowHot(mx, my, mw, i, HIT_MENU);
     spr.setTextColor(sel ? p.text : p.textDim, PANEL);
-    spr.setCursor(mx + 6, my + 8 + i * 14);
+    spr.setCursor(mx + 6, panelRowY(my, i));
     spr.print(sel ? "> " : "  ");
     spr.print(menuItems[i]);
     if (i == 4) spr.print(dataDemo() ? "  on" : "  off");
@@ -402,6 +398,9 @@ static void clockRefreshRtc() {
 }
 
 static void clockUpdateOrient() {
+  // Rotation 0 on the Core2 is already the wide layout this face is drawn
+  // for, so tilting the box must not spin it into a 240x320 strip.
+  if (!BOARD_PORTRAIT_PANEL) { clockOrient = 0; orientFrames = 0; return; }
   float ax, ay, az;
   M5.Imu.getAccelData(&ax, &ay, &az);
   uint8_t lock = settings().clockRot;
@@ -455,12 +454,11 @@ static uint8_t clockDow() { return _clkDt.weekDay % 7; }
 // a glance without eating into the time readout. The sweep is wall-clock
 // driven so it keeps moving even if the outer draw is seconds-gated.
 static void drawChargeIcon(int cx, int cy, const Palette& p) {
-  int vBat_mV = (int)M5.Power.getBatteryVoltage();
-  int iBat_mA = (int)M5.Power.getBatteryCurrent();
-  int pct = (vBat_mV - 3200) / 10;
-  if (pct < 0) pct = 0; if (pct > 100) pct = 100;
-  bool charging = iBat_mA > 1;
-  bool full = vBat_mV > 4100 && iBat_mA < 10;
+  ChargeState ch = boardCharge();
+  int vBat_mV = ch.batt_mV;
+  bool charging = ch.charging;
+  bool full = ch.full;
+  int pct = ch.percent;
 
   const int BW = 40, BH = 12;
   int bx = cx - BW / 2, by = cy - BH / 2;
@@ -517,9 +515,12 @@ static void drawClock() {
     return;
   }
 
-  // Landscape: 240×135 direct-to-LCD. Full fill only on entry; after that
-  // text glyph bg cells repaint themselves and the pet box (small, ~90×50)
-  // gets a fillRect each pet tick — small enough not to tear.
+  // Tilted clock: the StickS3 laid on its side, 240×135 direct-to-LCD. Full
+  // fill only on entry; after that text glyph bg cells repaint themselves and
+  // the pet box (small, ~90×50) gets a fillRect each pet tick — small enough
+  // not to tear. Coordinates are absolute because this branch is only ever
+  // reached on that board: clockUpdateOrient() pins the wide panel to
+  // rotation 0, whose clock face is the layout above.
   M5.Lcd.setRotation(clockOrient);
   static uint8_t lastSec = 0xFF;
   bool repaint = paintedOrient != clockOrient;
@@ -660,7 +661,9 @@ void drawInfo() {
   spr.setTextSize(1);
   int y = TOP + 2;
   auto ln = [&](const char* fmt, ...) {
-    char b[32]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof(b), fmt, a); va_end(a);
+    // Sized for a full line on the widest panel (320px / 6px = 53 columns);
+    // 32 would silently clip the DEVICE and CONTROLS pages on a Core2.
+    char b[64]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof(b), fmt, a); va_end(a);
     spr.setCursor(4, y); spr.print(b); y += 8;
   };
 
@@ -685,7 +688,22 @@ void drawInfo() {
     ln("> ascii pet to cycle.");
 
   } else if (infoPage == 1) {
-    _infoHeader(p, y, "BUTTONS", infoPage);
+    _infoHeader(p, y, BOARD_HAS_TOUCH ? "CONTROLS" : "BUTTONS", infoPage);
+    if (BOARD_HAS_TOUCH) {
+      // Three buttons under the screen plus a finger on the panel; the panel
+      // always wins for choosing a row, so say so here rather than making the
+      // user guess which gesture approves.
+      spr.setTextColor(p.text, p.bg);    ln("A  approve / next");
+      spr.setTextColor(p.textDim, p.bg); ln("B  deny / page");
+      ln("C  menu"); y += 4;
+      spr.setTextColor(p.text, p.bg);    ln("tap");
+      spr.setTextColor(p.textDim, p.bg); ln("  next, or choose a row");
+      ln("hold  = menu");
+      ln("swipe left / right = A / B"); y += 4;
+      spr.setTextColor(p.text, p.bg);    ln("Screen");
+      spr.setTextColor(p.textDim, p.bg); ln("  idle 30s = off");
+      ln("  any touch wakes");
+    } else {
     spr.setTextColor(p.text, p.bg);    ln("A   front");
     spr.setTextColor(p.textDim, p.bg); ln("    next screen");
     ln("    approve prompt"); y += 4;
@@ -697,6 +715,7 @@ void drawInfo() {
     spr.setTextColor(p.text, p.bg);    ln("Screen");
     spr.setTextColor(p.textDim, p.bg); ln("    idle 30s = off");
     ln("    any button wakes");
+    }
 
   } else if (infoPage == 2) {
     _infoHeader(p, y, "CLAUDE", infoPage);
@@ -717,14 +736,14 @@ void drawInfo() {
   } else if (infoPage == 3) {
     _infoHeader(p, y, "DEVICE", infoPage);
 
-    int vBat_mV = (int)M5.Power.getBatteryVoltage();
-    int iBat_mA = (int)M5.Power.getBatteryCurrent();
+    ChargeState ch = boardCharge();
+    int vBat_mV = ch.batt_mV;
+    int iBat_mA = ch.batt_mA;
     int vBus_mV = boardUsbMilliVolts();
-    int pct = (vBat_mV - 3200) / 10;   // (v-3.2)/(4.2-3.2)*100 = (v-3.2)*100 = (mv-3200)/10
-    if (pct < 0) pct = 0; if (pct > 100) pct = 100;
-    bool usb = vBus_mV > 4000;
-    bool charging = usb && iBat_mA > 1;
-    bool full = usb && vBat_mV > 4100 && iBat_mA < 10;
+    int pct = ch.percent;
+    bool usb = ch.usb;
+    bool charging = ch.charging;
+    bool full = ch.full;
 
     spr.setTextColor(p.text, p.bg);
     spr.setTextSize(2);
@@ -749,9 +768,12 @@ void drawInfo() {
     uint32_t up = millis() / 1000;
     ln("  uptime   %luh %02lum", up / 3600, (up / 60) % 60);
     ln("  heap     %uKB", ESP.getFreeHeap() / 1024);
+    // Where the full-screen canvas ended up: "psram" on boards that ask for
+    // it, "internal" if the PSRAM allocation was refused.
+    ln("  gfx      %s", boardCanvasSource());
     ln("  bright   %u/4", brightLevel);
     ln("  bt       %s", settings().bt ? (dataBtActive() ? "linked" : "on") : "off");
-    // AXP192 die temp isn't available on this board's PMU — omit line.
+    // No temperature line: the StampS3's PM1 exposes no die sensor.
 
   } else if (infoPage == 4) {
     _infoHeader(p, y, "BLUETOOTH", infoPage);
@@ -814,7 +836,7 @@ void drawInfo() {
 
 // Greedy word-wrap into fixed-width rows. Continuation rows get a leading
 // space. Returns number of rows written.
-static uint8_t wrapInto(const char* in, char out[][24], uint8_t maxRows, uint8_t width) {
+static uint8_t wrapInto(const char* in, char out[][TEXT_ROW_W], uint8_t maxRows, uint8_t width) {
   uint8_t row = 0, col = 0;
   const char* p = in;
   while (*p && row < maxRows) {
@@ -859,28 +881,49 @@ static void drawApproval() {
   if (waited >= 10) spr.setTextColor(HOT, p.bg);
   spr.printf("approve? %lus", (unsigned long)waited);
 
-  // Size 2 only if it fits one line (~10 chars at 12px on 135px screen)
+  // Size 2 only if it fits one line (~10 chars at 12px on the narrow panel).
   int toolLen = strlen(tama.promptTool);
+  const int BIG_MAX = TEXT_COLS / 2;
   spr.setTextColor(p.text, p.bg);
-  spr.setTextSize(toolLen <= 10 ? 2 : 1);
-  spr.setCursor(4, H - AREA + (toolLen <= 10 ? 14 : 18));
+  spr.setTextSize(toolLen <= BIG_MAX ? 2 : 1);
+  spr.setCursor(4, H - AREA + (toolLen <= BIG_MAX ? 14 : 18));
   spr.print(tama.promptTool);
   spr.setTextSize(1);
 
-  // Hint wraps at ~21 chars to two lines under the tool name
+  // Hint wraps to two lines under the tool name
   spr.setTextColor(p.textDim, p.bg);
   int hlen = strlen(tama.promptHint);
   spr.setCursor(4, H - AREA + 34);
-  spr.printf("%.21s", tama.promptHint);
-  if (hlen > 21) {
+  spr.printf("%.*s", TEXT_COLS, tama.promptHint);
+  if (hlen > TEXT_COLS) {
     spr.setCursor(4, H - AREA + 42);
-    spr.printf("%.21s", tama.promptHint + 21);
+    spr.printf("%.*s", TEXT_COLS, tama.promptHint + TEXT_COLS);
   }
 
   if (responseSent) {
     spr.setTextColor(p.textDim, p.bg);
     spr.setCursor(4, H - 12);
     spr.print("sent...");
+  } else if (BOARD_HAS_TOUCH) {
+    // Real buttons on a touch panel: two half-width targets you cannot miss
+    // with a thumb, instead of "A" and "B" hints for buttons that are on the
+    // other side of the case.
+    const int bw = (W - 24) / 2, bh = 26, by = H - bh - 4;
+    spr.fillRoundRect(8, by, bw, bh, 4, p.bg);
+    spr.drawRoundRect(8, by, bw, bh, 4, GREEN);
+    spr.drawRoundRect(9, by + 1, bw - 2, bh - 2, 4, GREEN);
+    spr.setTextColor(GREEN, p.bg);
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString("approve", 8 + bw / 2, by + bh / 2);
+    int dx = 16 + bw;
+    spr.fillRoundRect(dx, by, bw, bh, 4, p.bg);
+    spr.drawRoundRect(dx, by, bw, bh, 4, HOT);
+    spr.drawRoundRect(dx + 1, by + 1, bw - 2, bh - 2, 4, HOT);
+    spr.setTextColor(HOT, p.bg);
+    spr.drawString("deny", dx + bw / 2, by + bh / 2);
+    spr.setTextDatum(TL_DATUM);
+    hotAdd(8, by, bw, bh, HIT_APPROVE);
+    hotAdd(dx, by, bw, bh, HIT_DENY);
   } else {
     spr.setTextColor(GREEN, p.bg);
     spr.setCursor(4, H - 12);
@@ -984,10 +1027,16 @@ static void drawPetHowTo(const Palette& p) {
   ln(p.textDim, " refills to full"); gap();
 
   ln(p.textDim, "idle 30s = off");
-  ln(p.textDim, "any button = wake"); gap();
+  ln(p.textDim, BOARD_HAS_TOUCH ? "any touch = wake"
+                                : "any button = wake"); gap();
 
-  ln(p.textDim, "A: screens  B: page");
-  ln(p.textDim, "hold A: menu");
+  if (BOARD_HAS_TOUCH) {
+    ln(p.textDim, "tap: next   hold: menu");
+    ln(p.textDim, "swipe left / right = A/B");
+  } else {
+    ln(p.textDim, "A: screens  B: page");
+    ln(p.textDim, "hold A: menu");
+  }
 }
 
 void drawPet() {
@@ -1014,7 +1063,9 @@ void drawPet() {
 void drawHUD() {
   if (tama.promptId[0]) { drawApproval(); return; }
   const Palette& p = characterPalette();
-  const int SHOW = 3, LH = 8, WIDTH = 21;
+  // WIDTH is the wrap width in 6px glyphs, so the wide panel reads twice the
+  // transcript per line; the row buffer is sized from the same constant.
+  const int SHOW = 3, LH = 8, WIDTH = TEXT_COLS;
   const int AREA = SHOW * LH + 4;
   spr.fillRect(0, H - AREA, W, AREA, p.bg);
   spr.setTextSize(1);
@@ -1030,7 +1081,7 @@ void drawHUD() {
 
   // Wrap all transcript lines into a flat display buffer. Track which
   // transcript index each display row came from, so we can dim older ones.
-  static char disp[32][24];
+  static char disp[32][TEXT_ROW_W];
   static uint8_t srcOf[32];
   uint8_t nDisp = 0;
   for (uint8_t i = 0; i < tama.nLines && nDisp < 32; i++) {
@@ -1059,6 +1110,129 @@ void drawHUD() {
   }
 }
 
+// ──────────────── input ────────────────
+// One action vocabulary so BtnA/BtnB, the Core2's third button and touch all
+// drive the same state machine: NEXT is "A" (advance selection / cycle
+// screen / approve), ACT is "B" (apply / confirm / deny), MENU opens the
+// overlay menu. Keeping the mapping in one place is what stops the two
+// boards from growing different UIs.
+static void approvePrompt() {
+  char cmd[96];
+  snprintf(cmd, sizeof(cmd), "{\"cmd\":\"permission\",\"id\":\"%s\",\"decision\":\"once\"}", tama.promptId);
+  sendCmd(cmd);
+  responseSent = true;
+  uint32_t tookS = (millis() - promptArrivedMs) / 1000;
+  statsOnApproval(tookS);
+  beep(2400, 60);
+  if (tookS < 5) triggerOneShot(P_HEART, 2000);
+}
+
+static void denyPrompt() {
+  char cmd[96];
+  snprintf(cmd, sizeof(cmd), "{\"cmd\":\"permission\",\"id\":\"%s\",\"decision\":\"deny\"}", tama.promptId);
+  sendCmd(cmd);
+  responseSent = true;
+  statsOnDenial();
+  beep(600, 60);
+}
+
+static void doNext(bool inPrompt) {
+  if (inPrompt) { approvePrompt(); return; }
+  if (resetOpen) {
+    beep(1800, 30);
+    resetSel = (resetSel + 1) % RESET_N;
+    resetConfirmIdx = 0xFF;
+  } else if (settingsOpen) {
+    beep(1800, 30);
+    settingsSel = (settingsSel + 1) % SETTINGS_N;
+  } else if (menuOpen) {
+    beep(1800, 30);
+    menuSel = (menuSel + 1) % MENU_N;
+  } else {
+    beep(1800, 30);
+    displayMode = (displayMode + 1) % DISP_COUNT;
+    applyDisplayMode();
+  }
+}
+
+static void doAct(bool inPrompt) {
+  if (inPrompt) { denyPrompt(); return; }
+  if (resetOpen) {
+    beep(2400, 30);
+    applyReset(resetSel);
+  } else if (settingsOpen) {
+    beep(2400, 30);
+    applySetting(settingsSel);
+  } else if (menuOpen) {
+    beep(2400, 30);
+    menuConfirm();
+  } else if (displayMode == DISP_INFO) {
+    beep(2400, 30);
+    infoPage = (infoPage + 1) % INFO_PAGES;
+  } else if (displayMode == DISP_PET) {
+    beep(2400, 30);
+    petPage = (petPage + 1) % PET_PAGES;
+    applyDisplayMode();
+  } else {
+    beep(2400, 30);
+    msgScroll = (msgScroll >= 30) ? 0 : msgScroll + 1;
+  }
+}
+
+// Close whatever sub-panel is open, else toggle the main menu. Shared by the
+// long-press and the dedicated third button / touch hold.
+static void toggleOverlayMenu() {
+  if (resetOpen) { resetOpen = false; }
+  else if (settingsOpen) { settingsOpen = false; characterInvalidate(); }
+  else {
+    menuOpen = !menuOpen;
+    menuSel = 0;
+    if (!menuOpen) characterInvalidate();
+  }
+  Serial.println(menuOpen ? "menu open" : "menu close");
+}
+
+// Core2 touch. Buttons stay fully functional; touch adds direct access to
+// whatever is drawn (hit rects are registered by the draw code) and mirrors
+// A/B on the buddy area.
+static void handleTouch(bool inPrompt) {
+  TouchGesture g;
+  if (!boardTouchPoll(g)) return;
+  bool contact = g.tap || g.holdStart || g.swipeLeft || g.swipeRight
+              || g.swipeUp || g.swipeDown;
+
+  // Contact while dark or napping only wakes. Requiring a second, deliberate
+  // tap after the wake is the same rule as swallowBtnA: brushing the panel on
+  // the way up must not approve a pending prompt.
+  if (screenOff || napping) {
+    if (contact) wake();
+    return;
+  }
+  if (g.holdStart) { beep(800, 60); toggleOverlayMenu(); return; }
+  if (g.swipeLeft)  { doNext(inPrompt); return; }
+  if (g.swipeRight) { doAct(inPrompt);  return; }
+  if (!g.tap) return;
+
+  HotRect h = hotHit(g.x, g.y);
+  switch (h.id) {
+    case HIT_APPROVE: approvePrompt(); break;
+    case HIT_DENY:    denyPrompt();    break;
+    // A menu row is tapped to be used, so select and confirm in one go. On
+    // the reset panel applyReset() is its own two-tap arming, so this cannot
+    // wipe anything by accident.
+    case HIT_MENU:
+      beep(1800, 30); menuSel = h.payload; menuConfirm(); break;
+    case HIT_SETTING:
+      beep(1800, 30); settingsSel = h.payload; applySetting(settingsSel); break;
+    case HIT_RESET:
+      beep(1800, 30); resetSel = h.payload; applyReset(resetSel); break;
+    case HIT_ART:
+    default:
+      doNext(inPrompt);
+      break;
+  }
+}
+
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
@@ -1080,7 +1254,19 @@ void setup() {
   buddyInit();
 
   // BLE stays always-on; s.bt is stored as a preference only.
-  spr.createSprite(W, H);
+  if (!boardCreateCanvas(spr)) {
+    // Neither PSRAM nor internal RAM could hold the 150KB canvas, and every
+    // screen draws through it: running on a 0x0 sprite gives a black panel
+    // with a pet that still chirps, so print the reason and stop. A Core2
+    // without PSRAM (original v1.0 boards) lands here; v1.1 and Grey have 8MB.
+    M5.Lcd.fillScreen(TFT_BLACK);
+    M5.Lcd.setTextColor(TFT_RED, TFT_BLACK);
+    M5.Lcd.setCursor(4, 4);
+    M5.Lcd.printf("canvas alloc failed\nneed 150KB\nheap %uKB psram %uKB\nmaxblock %uKB",
+                  ESP.getFreeHeap() / 1024, ESP.getFreePsram() / 1024,
+                  ESP.getMaxAllocHeap() / 1024);
+    while (true) delay(500);
+  }
   characterInit(nullptr);  // scan /characters/ for whatever is installed
   gifAvailable = characterLoaded();
   // species NVS: 0..N-1 = ASCII species, 0xFF = use GIF (also the default,
@@ -1193,7 +1379,9 @@ void loop() {
   // Button-press wake. Track which button woke the screen so its full
   // press cycle (including long-press) is swallowed — you don't want
   // BtnA-to-wake to also cycle displayMode or open the menu.
-  if (M5.BtnA.isPressed() || M5.BtnB.isPressed()) {
+  // BtnC is excluded on purpose on the StampS3 (no third button).
+  if (M5.BtnA.isPressed() || M5.BtnB.isPressed()
+      || (BOARD_HAS_BTN_C && M5.BtnC.isPressed())) {
     if (screenOff) {
       if (M5.BtnA.isPressed()) swallowBtnA = true;
       if (M5.BtnB.isPressed()) swallowBtnB = true;
@@ -1204,42 +1392,10 @@ void loop() {
   if (M5.BtnA.pressedFor(600) && !btnALong && !swallowBtnA) {
     btnALong = true;
     beep(800, 60);
-    if (resetOpen) { resetOpen = false; }
-    else if (settingsOpen) { settingsOpen = false; characterInvalidate(); }
-    else {
-      menuOpen = !menuOpen;
-      menuSel = 0;
-      if (!menuOpen) characterInvalidate();
-    }
-    Serial.println(menuOpen ? "menu open" : "menu close");
+    toggleOverlayMenu();
   }
   if (M5.BtnA.wasReleased()) {
-    if (!btnALong && !swallowBtnA) {
-      if (inPrompt) {
-        char cmd[96];
-        snprintf(cmd, sizeof(cmd), "{\"cmd\":\"permission\",\"id\":\"%s\",\"decision\":\"once\"}", tama.promptId);
-        sendCmd(cmd);
-        responseSent = true;
-        uint32_t tookS = (millis() - promptArrivedMs) / 1000;
-        statsOnApproval(tookS);
-        beep(2400, 60);
-        if (tookS < 5) triggerOneShot(P_HEART, 2000);
-      } else if (resetOpen) {
-        beep(1800, 30);
-        resetSel = (resetSel + 1) % RESET_N;
-        resetConfirmIdx = 0xFF;
-      } else if (settingsOpen) {
-        beep(1800, 30);
-        settingsSel = (settingsSel + 1) % SETTINGS_N;
-      } else if (menuOpen) {
-        beep(1800, 30);
-        menuSel = (menuSel + 1) % MENU_N;
-      } else {
-        beep(1800, 30);
-        displayMode = (displayMode + 1) % DISP_COUNT;
-        applyDisplayMode();
-      }
-    }
+    if (!btnALong && !swallowBtnA) doNext(inPrompt);
     btnALong = false;
     swallowBtnA = false;
   }
@@ -1247,35 +1403,17 @@ void loop() {
   // BtnB: pet → heart
   if (M5.BtnB.wasPressed()) {
     if (swallowBtnB) { swallowBtnB = false; }
-    else
-    if (inPrompt) {
-      char cmd[96];
-      snprintf(cmd, sizeof(cmd), "{\"cmd\":\"permission\",\"id\":\"%s\",\"decision\":\"deny\"}", tama.promptId);
-      sendCmd(cmd);
-      responseSent = true;
-      statsOnDenial();
-      beep(600, 60);
-    } else if (resetOpen) {
-      beep(2400, 30);
-      applyReset(resetSel);
-    } else if (settingsOpen) {
-      beep(2400, 30);
-      applySetting(settingsSel);
-    } else if (menuOpen) {
-      beep(2400, 30);
-      menuConfirm();
-    } else if (displayMode == DISP_INFO) {
-      beep(2400, 30);
-      infoPage = (infoPage + 1) % INFO_PAGES;
-    } else if (displayMode == DISP_PET) {
-      beep(2400, 30);
-      petPage = (petPage + 1) % PET_PAGES;
-      applyDisplayMode();
-    } else {
-      beep(2400, 30);
-      msgScroll = (msgScroll >= 30) ? 0 : msgScroll + 1;
-    }
+    else doAct(inPrompt);
   }
+
+  // Core2 only: the third front button opens the menu, which is what the
+  // StampS3 long-press does. On the StampS3 BtnC never fires.
+  if (BOARD_HAS_BTN_C && M5.BtnC.wasPressed()) {
+    if (screenOff) { /* the wake above is enough */ }
+    else { beep(800, 60); toggleOverlayMenu(); }
+  }
+
+  handleTouch(inPrompt);
 
   // blink bookkeeping
 
@@ -1296,6 +1434,10 @@ void loop() {
                && !menuOpen && !settingsOpen && !resetOpen && !inPrompt
                && tama.sessionsRunning == 0 && tama.sessionsWaiting == 0
                && _onUsb;
+  // On the wide panel there is no sideways gesture to wait for, so the clock
+  // rotation slot in SETTINGS instead says whether the charging clock face
+  // appears at all ("auto" / "off", see drawSettings).
+  if (!BOARD_PORTRAIT_PANEL && settings().clockRot == 1) clocking = false;
   // Landscape flip only makes sense with a real time to show. Without RTC
   // the page is just a standby badge, so pin portrait so the "sideways
   // clock" handoff doesn't kick in and paint nonsense.
@@ -1363,6 +1505,14 @@ void loop() {
       spr.print("no character loaded");
     }
   }
+  // Touch targets are rebuilt with the frame: the whole panel is tappable
+  // ("tap the buddy" == "A") and the overlays register their own rows on top,
+  // which win because hotHit() walks back to front. This happens on every
+  // branch, not just the buddy one: if the clock screen left the registry
+  // alone, the last normal frame's approve/deny rects would still be live
+  // under a screen that shows no buttons at all.
+  hotReset();
+  hotAdd(0, 0, W, H, HIT_ART);
   if (landscapeClock) {
     drawClock();
   } else if (!napping && !screenOff) {
@@ -1391,7 +1541,7 @@ void loop() {
   if (!napping && faceDownFrames >= 15) {
     napping = true;
     napStartMs = now;
-    boardBrightness(8);
+    boardSetBrightness(8);
     dimmed = true;
   } else if (napping && faceDownFrames <= -8) {
     napping = false;

@@ -1,5 +1,6 @@
 #include "buddy.h"
 #include "buddy_common.h"
+#include "board.h"
 #include <M5Unified.h>
 #include <string.h>
 
@@ -9,8 +10,10 @@ extern M5Canvas spr;
 enum { B_SLEEP, B_IDLE, B_BUSY, B_ATTENTION, B_CELEBRATE, B_DIZZY, B_HEART };
 
 // ──────────────── shared geometry ────────────────
-const int BUDDY_X_CENTER = 67;
-const int BUDDY_CANVAS_W = 135;
+// (W - 1) / 2 keeps the StickS3's existing 67 exactly and puts the
+// Core2 buddy at 159, dead centre of its wider panel.
+const int BUDDY_X_CENTER = (W - 1) / 2;
+const int BUDDY_CANVAS_W = W;
 const int BUDDY_Y_BASE   = 30;
 const int BUDDY_Y_OVERLAY = 6;
 const int BUDDY_CHAR_W   = 6;

@@ -1,0 +1,204 @@
+#include "board.h"
+
+// ─────────────────────────────────────────────────────────────────────
+// Implementation of the board abstraction declared in board.h.
+// ─────────────────────────────────────────────────────────────────────
+
+static const char* _canvasSrc = "none";
+const char* boardCanvasSource() { return _canvasSrc; }
+
+bool boardCreateCanvas(M5Canvas& canvas) {
+  if (BOARD_CANVAS_PSRAM) {
+    // 320*240*2 = 150KB. The Bluetooth stack eats most of the internal
+    // DMA-capable heap, so ask for PSRAM first; M5GFX's SPI bus copies a
+    // PSRAM-backed canvas through its own DMA buffer, so the blit still works.
+    canvas.setPsram(true);
+    if (canvas.createSprite(W, H)) { _canvasSrc = "psram"; return true; }
+    canvas.setPsram(false);
+  }
+  if (canvas.createSprite(W, H)) { _canvasSrc = "internal"; return true; }
+  return false;
+}
+
+// ──────────────────────────── power ────────────────────────────────────
+
+int boardBatteryMilliVolts() {
+  int mv = (int)M5.Power.getBatteryVoltage();
+  return mv > 0 ? mv : 0;
+}
+
+int boardBatteryMilliAmps() {
+  return (int)M5.Power.getBatteryCurrent();
+}
+
+int boardUsbMilliVolts() {
+  // getVBUSVoltage() returns -1 when the PMIC has no such reading.
+  int mv = (int)M5.Power.getVBUSVoltage();
+  return mv > 0 ? mv : 0;
+}
+
+void boardLcdSleep(bool off) {
+  if (off) { M5.Display.setBrightness(0); M5.Display.sleep(); }
+  else     { M5.Display.wakeup(); }
+}
+
+int boardBatteryPercent() {
+  if (BOARD_HAS_PMIC_GAUGE) {
+    // AXP192 derives this from its own battery-voltage curve and AXP2101
+    // (Core2 v1.1) has a real charge-computation engine; both are better
+    // calibrated than our straight line. Negative means "no reading".
+    int lvl = (int)M5.Power.getBatteryLevel();
+    if (lvl >= 0) return lvl > 100 ? 100 : lvl;
+  }
+  int pct = (boardBatteryMilliVolts() - 3200) / 10;
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return pct;
+}
+
+bool boardOnUsb() {
+  // VBUS voltage first — clean when it works. The StampS3 reads it via I2C
+  // from the PM1 chip (reg 0x24/0x25), which occasionally glitches to 0; the
+  // AXP192/AXP2101 on Core2 measure it directly.
+  if (boardUsbMilliVolts() > 3500) return true;
+  // M5Unified hardcodes getBatteryCurrent() to 0 on ESP32-S3, so the ground
+  // truth there is the dedicated charging-status pin PM1_G0 exposed via
+  // isCharging(). It falls to is_discharging once the cell is topped off, so
+  // keep the VBUS check as the primary signal.
+  return M5.Power.isCharging() == m5::Power_Class::is_charging;
+}
+
+ChargeState boardCharge() {
+  ChargeState c;
+  c.batt_mV  = boardBatteryMilliVolts();
+  c.batt_mA  = boardBatteryMilliAmps();
+  c.percent  = boardBatteryPercent();
+  c.usb      = boardOnUsb();
+  if (BOARD_HAS_PMIC_GAUGE) {
+    // AXP192/AXP2101 give a real charge status; current sign is not something
+    // the UI should have to trust across PMIC revisions.
+    c.charging = M5.Power.isCharging() == m5::Power_Class::is_charging;
+    c.full     = c.usb && !c.charging && c.batt_mV > 4100;
+  } else {
+    c.charging = c.batt_mA > 1;
+    c.full     = c.batt_mV > 4100 && c.batt_mA < 10;
+  }
+  return c;
+}
+
+void boardSetBrightness(uint8_t legacy) {
+  // Legacy callsites pass 8 (dim), 20..100 (five normal levels).
+  uint8_t b = (legacy <= 10) ? 24 : ((uint16_t)legacy * 255U / 100U);
+  M5.Display.setBrightness(b);
+}
+
+void boardPowerOff() {
+  M5.Power.powerOff();
+  // Boards without a PMIC come back here; PMIC boards never return.
+  ESP.restart();
+}
+
+// ──────────────────────────── touch ────────────────────────────────────
+#if defined (BUDDY_CORE2)
+namespace {
+struct TouchTrack {
+  bool     active  = false;
+  bool     button  = false;   // gesture started in the BtnA/B/C strip
+  bool     held    = false;   // this gesture already fired its hold event
+  int16_t  rawX    = 0;       // gesture origin, raw == panel pixels
+  int16_t  rawY    = 0;
+  uint32_t downMs  = 0;
+};
+TouchTrack _tt;
+}
+
+static const int      SWIPE_MIN_PX = 28;
+static const uint32_t TAP_MAX_MS   = 450;
+
+bool boardTouchPoll(TouchGesture& out) {
+  const auto& d = M5.Touch.getDetail(0);
+
+  if (d.wasPressed()) {
+    auto raw        = M5.Touch.getTouchPointRaw(0);
+    _tt.active      = true;
+    _tt.button      = (raw.y >= BOARD_TOUCH_BTN_Y);
+    _tt.rawX        = raw.x;
+    _tt.rawY        = raw.y;
+    _tt.downMs      = millis();
+  }
+
+  // M5Unified's hold threshold (500ms) opens the menu without committing an
+  // action, matching the StampS3 long-press-BtnA gesture. Note wasHold() is
+  // state == hold_begin and the state machine leaves the state there for as
+  // long as the finger stays down (Touch_Class.inl), so it is a level, not an
+  // edge: without the !_tt.held gate this would toggle the menu ~60 times a
+  // second and chirp on every one of them.
+  bool hold = d.wasHold() && _tt.active && !_tt.button && !_tt.held;
+  if (hold) _tt.held = true;
+
+  bool any = false;
+  if (d.wasReleased()) {
+    // A release with no tracked press means the press edge was missed (the
+    // loop was busy drawing). The stored origin belongs to the previous
+    // gesture, so reporting one now would invent a swipe direction.
+    bool tracked = _tt.active;
+    _tt.active = false;
+    if (tracked) {
+      auto raw = M5.Touch.getTouchPointRaw(0);
+      out.x = _tt.rawX;
+      out.y = _tt.rawY;
+      // After the menu has been opened by holding, lifting the finger is not
+      // an action as well, however far it drifted in the meantime.
+      if (!_tt.button && !_tt.held) {
+        int dx = raw.x - _tt.rawX;
+        int dy = raw.y - _tt.rawY;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        if (dx >= SWIPE_MIN_PX || dy >= SWIPE_MIN_PX) {
+          if (dx >= dy) { if (raw.x < _tt.rawX) out.swipeLeft = true; else out.swipeRight = true; }
+          else          { if (raw.y < _tt.rawY) out.swipeUp   = true; else out.swipeDown = true; }
+        } else if (millis() - _tt.downMs <= TAP_MAX_MS) {
+          out.tap = true;
+        }
+      }
+      out.released = true;
+      any = true;
+    }
+    _tt.held = false;
+  }
+  if (hold) { out.holdStart = true; any = true; }
+  return any;
+}
+#else
+bool boardTouchPoll(TouchGesture&) { return false; }
+#endif
+
+// ────────────────────── touch hit-testing ──────────────────────────────
+static const uint8_t HIT_MAX = 24;
+static HotRect _hot[HIT_MAX];
+static uint8_t _hotN = 0;
+
+void hotReset() { _hotN = 0; }
+
+void hotAdd(int x, int y, int w, int h, HitId id, uint8_t payload) {
+  if (w <= 0 || h <= 0) return;
+  if (_hotN >= HIT_MAX) {
+    // A dropped rect is a dead tap zone with no symptom on screen; the frame
+    // that needs more room is the one that has to be noticeable.
+    Serial.printf("hotAdd: HIT_MAX (%u) exhausted, id %u dropped\n",
+                  (unsigned)HIT_MAX, (unsigned)id);
+    return;
+  }
+  HotRect& r = _hot[_hotN++];
+  r.x0 = x; r.y0 = y; r.x1 = x + w - 1; r.y1 = y + h - 1;
+  r.id = id; r.payload = payload;
+}
+
+// Walk backwards so the most recently drawn (topmost) rect wins.
+HotRect hotHit(int x, int y) {
+  for (int i = _hotN - 1; i >= 0; i--) {
+    const HotRect& r = _hot[i];
+    if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) return r;
+  }
+  return HotRect{0, 0, 0, 0, HIT_NONE, 0};
+}

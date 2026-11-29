@@ -1,0 +1,169 @@
+#pragma once
+#include <M5Unified.h>
+#include <stdint.h>
+
+// ─────────────────────────────────────────────────────────────────────
+// Board abstraction. Everything that differs between the M5Stack StampS3
+// (the original target: 135x240 portrait, one button, no touch, PM1 power)
+// and the M5Stack Core2 (320x240 landscape, three buttons + capacitive
+// touch, AXP192/AXP2101 power) lives here or behind one of the
+// BOARD_* flags below. Add a board by adding a block here; main.cpp is
+// written against W/H, the BOARD_* flags and these wrappers.
+// ─────────────────────────────────────────────────────────────────────
+
+// The m5stack-core2 board manifest passes -DARDUINO_M5STACK_Core2, which is
+// also what M5Unified/M5GFX key their own Core2 setup off, so the three can
+// never disagree about which board is being built.
+#if defined (ARDUINO_M5STACK_Core2)
+  #define BUDDY_CORE2 1
+#endif
+
+#if defined (BUDDY_CORE2)
+  // M5Stack Core2: ESP32-D0WDQ6, 320x240 ILI9342C/E (rotation 0 = landscape),
+  // FT6336U touch on internal I2C, AXP192 (or AXP2101 on Core2 v1.1) PMIC,
+  // BM8563 RTC, MPU9250 IMU, NS4168 speaker, three physical front buttons
+  // (their own GPIOs). 8MB flash + 4MB PSRAM.
+  static const int W = 320, H = 240;
+
+  static const bool BOARD_HAS_TOUCH      = true;
+  static const bool BOARD_HAS_BTN_C      = true;
+  static const bool BOARD_PORTRAIT_PANEL = false;
+  // The full 320x240 canvas is 150KB; internal DMA-capable RAM cannot spare
+  // that next to the Bluetooth stack, so it lives in PSRAM (see board.cpp for
+  // the fallback path).
+  static const bool BOARD_CANVAS_PSRAM   = true;
+  // The PMIC reports a charge level, so the voltage→% guess is only a fallback.
+  static const bool BOARD_HAS_PMIC_GAUGE = true;
+  static const char BOARD_NAME[]         = "M5Stack Core2";
+  static const char BOARD_MCU[]          = "ESP32";
+
+  // Raw touch geometry of the Core2's FT6336U: the controller spans 320x280
+  // while the visible panel is 320x240, so raw == panel pixels for every
+  // on-screen point and raw y >= 240 is the bezel under the panel, over the
+  // three front buttons. Hit-testing happens in raw space, and gestures that
+  // start there are reported as nothing at all (see board.cpp), so a press on
+  // the bezel can never activate UI.
+  //
+  // M5Unified can additionally alias touches in a bottom band into BtnA/B/C
+  // (M5Unified.inl, tb_y = 240 - getTouchButtonHeight(), tb_k = 614) but that
+  // is opt-in and stays at its default of 0. Keep it that way: with aliasing on
+  // every tap near the bottom of the panel would fire a button as well.
+  static const int  BOARD_TOUCH_BTN_Y    = 240;
+#else
+  // M5Stack StampS3: ESP32-S3, 135x240 ST7789V2 portrait, BtnA only, BMI270
+  // IMU, PM1 power, RX8130 RTC, no touch.
+  static const int W = 135, H = 240;
+
+  static const bool BOARD_HAS_TOUCH      = false;
+  static const bool BOARD_HAS_BTN_C      = false;
+  static const bool BOARD_PORTRAIT_PANEL = true;
+  static const bool BOARD_CANVAS_PSRAM   = false;
+  static const bool BOARD_HAS_PMIC_GAUGE = false;
+  static const char BOARD_NAME[]         = "M5Stack StampS3";
+  static const char BOARD_MCU[]          = "ESP32-S3";
+
+  static const int  BOARD_TOUCH_BTN_Y    = 0;   // unused
+#endif
+
+static const int CX = W / 2;
+
+// Panels are centred; on the wide panel the 118px original would look like a
+// postage stamp, so menus take a proportion of the width instead.
+static const int PANEL_W = BOARD_HAS_TOUCH ? 208 : 118;
+
+// Row pitch inside menu panels (6px glyphs + leading).
+static const int MENU_ROW_H = BOARD_HAS_TOUCH ? 16 : 14;
+
+// Transcript / wrapped-text width in 6px glyphs at text size 1, plus the row
+// cell wrapInto() writes into. The +3 is slack for the continuation indent and
+// the terminator; the two have to move together or wrapInto's row type stops
+// matching the buffers callers pass it.
+static const int TEXT_COLS = BOARD_HAS_TOUCH ? 49 : 21;
+static const int TEXT_ROW_W = TEXT_COLS + 3;
+
+// ──────────────────────────── power ────────────────────────────────────
+// Battery percentage from 0..100. On boards with a PMIC gauge that is the
+// source; elsewhere the (vBat - 3.2V)/(4.2V - 3.2V) straight line the
+// original firmware used.
+int      boardBatteryPercent();
+int      boardBatteryMilliVolts();
+int      boardBatteryMilliAmps();
+// VBUS in millivolts, or 0 when the PMIC cannot report it.
+int      boardUsbMilliVolts();
+// Presence of USB power. Each PMIC reports this differently and each has a
+// signal that lies sometimes; see board.cpp.
+bool     boardOnUsb();
+
+// Charge picture for the UI, one source of truth for the clock face icon and
+// the DEVICE info page. The heuristics differ per PMIC, see board.cpp.
+struct ChargeState {
+  bool usb;        // cable in
+  bool charging;   // current actually going into the cell
+  bool full;       // on cable, nothing going in, cell topped up
+  int  percent;
+  int  batt_mV;
+  int  batt_mA;
+};
+ChargeState boardCharge();
+
+// Blank the panel: brightness 0 plus the controller's own sleep command.
+// Hardware check: if a Core2 ever wakes to a corrupted frame, drop the
+// sleep()/wakeup() pair for that board — the backlight alone already blanks it.
+void     boardLcdSleep(bool off);
+// Brightness from the legacy 8 (dim) .. 100 scale the UI uses.
+void     boardSetBrightness(uint8_t legacy);
+// Ask the PMIC to cut power. Boards without a PMIC restart instead.
+void     boardPowerOff();
+
+// ──────────────────────────── canvas ───────────────────────────────────
+// Create the full-screen off-screen canvas. Allocates in PSRAM when the
+// board wants that and the allocation succeeds, otherwise falls back to
+// internal DMA RAM. Returns false only when both fail.
+bool     boardCreateCanvas(M5Canvas& canvas);
+// "psram" / "internal" for the DEVICE info page.
+const char* boardCanvasSource();
+
+// ──────────────────────────── touch ────────────────────────────────────
+// One logical touch gesture, polled once per loop(). No-op on boards
+// without touch, so call sites stay unconditional.
+struct TouchGesture {
+  int  x = 0, y = 0;     // panel coordinates of the gesture origin
+  bool tap       = false; // short, stationary press and release
+  bool swipeLeft  = false;
+  bool swipeRight = false;
+  bool swipeUp    = false;
+  bool swipeDown  = false;
+  bool holdStart = false; // finger passed the hold threshold (menu open)
+  bool released  = false; // any release this frame, tap or not
+};
+
+// Poll the touch panel. `out` is only written when something happened.
+// Returns true when `out` describes an event.
+bool     boardTouchPoll(TouchGesture& out);
+
+// ────────────────────── touch hit-testing ──────────────────────────────
+// Direct-touch UI without duplicating the layout maths: a draw function that
+// paints something tappable registers the rect it painted, and the input
+// layer resolves the last tap against those rects. Registration happens
+// while drawing, so the rects can never drift from the pixels.
+enum HitId : uint8_t {
+  HIT_NONE = 0,
+  HIT_MENU,     // payload = item index
+  HIT_SETTING,  // payload = item index
+  HIT_RESET,    // payload = item index
+  HIT_APPROVE,
+  HIT_DENY,
+  HIT_ART,           // the buddy area: tap = "A", swipe = page
+};
+
+struct HotRect {
+  int16_t x0, y0, x1, y1;
+  HitId   id;
+  uint8_t payload;
+};
+
+// Clear and re-register the rects each frame (call before drawing overlays).
+void     hotReset();
+void     hotAdd(int x, int y, int w, int h, HitId id, uint8_t payload = 0);
+// Topmost rect containing (x,y), or HIT_NONE.
+HotRect  hotHit(int x, int y);
