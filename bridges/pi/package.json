@@ -1,0 +1,12 @@
+{
+  "name": "pi-buddy-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "pi extension that drives an M5Stack desk-pet buddy over BLE",
+  "scripts": {
+    "test": "node --test tests/",
+    "test:protocol": "node --test tests/protocol.test.ts"
+  },
+  "//": "No dependencies on purpose: pi provides the host packages (@earendil-works/pi-coding-agent) and the worker's only requirement is Python 3.10+ with bleak (see worker/requirements.txt). Run `npm install --save-dev @earendil-works/pi-coding-agent typescript` if you want `tsc --noEmit`."
+}

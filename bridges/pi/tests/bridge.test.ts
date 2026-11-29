@@ -1,0 +1,510 @@
+/**
+ * BuddyBridge state machine tests, driven by a scripted fake transport.
+ * No BLE, no pi, no timers longer than the test needs.
+ *
+ * Run: node --test bridges/pi/tests/
+ */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { BuddyBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
+import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
+
+class FakeTransport implements BridgeTransport {
+  readonly kind = "fake";
+  state: TransportState = { connected: false };
+  sent: string[] = [];
+
+  private listeners = new Set<(event: TransportEvent) => void>();
+
+  async start(): Promise<void> {}
+
+  async connect(): Promise<void> {
+    this.setState({ connected: true, name: "Fake-Buddy", address: "FA:KE" });
+  }
+
+  async scan(): Promise<ScanResult[]> {
+    return [];
+  }
+
+  write(line: string): void {
+    this.sent.push(line);
+  }
+
+  async close(): Promise<void> {
+    this.setState({ connected: false });
+  }
+
+  subscribe(listener: (event: TransportEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  // --- test helpers -----------------------------------------------------
+
+  setState(state: TransportState): void {
+    this.state = state;
+    this.dispatch({ type: "state", state });
+  }
+
+  /** Simulate a line arriving from the device. */
+  fromDevice(line: Record<string, unknown>): void {
+    this.dispatch({ type: "line", line });
+  }
+
+  dispatch(event: TransportEvent): void {
+    for (const listener of [...this.listeners]) listener(event);
+  }
+
+  parsed(): Array<Record<string, any>> {
+    return this.sent.map((line) => JSON.parse(line) as Record<string, any>);
+  }
+
+  snapshots(): Array<Record<string, any>> {
+    return this.parsed().filter((line) => line.total !== undefined);
+  }
+
+  lastSnapshot(): Record<string, any> {
+    const list = this.snapshots();
+    assert.ok(list.length > 0, "no snapshot was sent");
+    return list[list.length - 1];
+  }
+
+  commands(name?: string): Array<Record<string, any>> {
+    return this.parsed().filter((line) => line.cmd !== undefined && (name === undefined || line.cmd === name));
+  }
+
+  clear(): void {
+    this.sent = [];
+  }
+}
+
+function makeBridge(overrides: Partial<BridgeConfig> = {}) {
+  const transport = new FakeTransport();
+  const store = new MemoryStateStore();
+  const bridge = new BuddyBridge(transport, store);
+  return {
+    bridge,
+    transport,
+    store,
+    start: () =>
+      bridge.start({
+        owner: "Test",
+        minSnapshotGapMs: 0, // synchronous snapshots: no timing flake
+        keepaliveMs: 60_000,
+        statusPollMs: 60_000,
+        approvals: "all",
+        approvalTimeoutMs: 5_000,
+        ...overrides,
+      }),
+  };
+}
+
+type BridgeConfig = import("../bridge.ts").BridgeConfig;
+
+const tick = (ms = 5) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+test("connect sends time sync, owner, a status poll, then a snapshot", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  transport.fromDevice({ ack: "status", ok: true, data: { name: "Clawd", sec: true } });
+  await tick();
+
+  const lines = transport.parsed();
+  assert.deepEqual(lines[0].time?.length, 2, "first line must be the time sync");
+  assert.deepEqual(
+    lines.map((line) => line.cmd ?? (line.time ? "time" : "snapshot")).slice(0, 3),
+    ["time", "owner", "status"],
+  );
+  assert.equal(bridge.status?.name, "Clawd");
+  assert.equal(bridge.buildSnapshot().total, 1);
+  await bridge.stop();
+});
+
+test("agent lifecycle drives running / completed", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  bridge.noteAgentStart();
+  assert.equal(bridge.buildSnapshot().running, 1);
+  assert.match(bridge.buildSnapshot().msg, /busy/);
+
+  bridge.noteAgentSettled(false);
+  const settled = bridge.buildSnapshot();
+  assert.equal(settled.running, 0);
+  assert.equal(settled.completed, true);
+  assert.equal(settled.msg, "done");
+  assert.equal(transport.lastSnapshot().completed, true);
+  await bridge.stop();
+});
+
+test("aborted runs are not a celebration", async () => {
+  const { bridge, start } = makeBridge();
+  await start();
+  bridge.noteAgentStart();
+  bridge.noteAgentSettled(true);
+  assert.equal(bridge.buildSnapshot().completed, false);
+  assert.equal(bridge.buildSnapshot().msg, "stopped");
+  await bridge.stop();
+});
+
+test("transcript entries are newest-first and capped", () => {
+  const { bridge, start } = makeBridge();
+  return start().then(async () => {
+    for (let i = 0; i < 12; i++) bridge.noteToolStart(`id${i}`, "bash", `echo ${i}`);
+    const snapshot = bridge.buildSnapshot();
+    assert.equal(snapshot.entries.length, 8);
+    assert.match(snapshot.entries[0], /bash echo 11/);
+    assert.match(snapshot.entries[7], /bash echo 4/);
+    await bridge.stop();
+  });
+});
+
+test("failed tools leave a mark", () => {
+  const { bridge } = makeBridge();
+  bridge.noteToolStart("a", "read", "missing.txt");
+  bridge.noteToolEnd("a", true);
+  assert.match(bridge.buildSnapshot().entries[0], /read failed/);
+});
+
+test("ui prompts report waiting without a device-answerable prompt", () => {
+  const { bridge } = makeBridge();
+  bridge.noteUiPrompt(true, "confirm", "Overwrite file?");
+  const snapshot = bridge.buildSnapshot();
+  assert.equal(snapshot.waiting, 1);
+  assert.equal(snapshot.prompt, undefined);
+  assert.match(snapshot.msg, /needs/);
+  bridge.noteUiPrompt(false);
+  assert.equal(bridge.buildSnapshot().waiting, 0);
+});
+
+test("token counters accumulate and persist for the day", () => {
+  const store = new MemoryStateStore();
+  const bridge = new BuddyBridge(new FakeTransport(), store);
+  bridge.noteAssistantUsage(120);
+  bridge.noteAssistantUsage(30);
+  assert.equal(bridge.buildSnapshot().tokens, 150);
+  assert.equal(bridge.buildSnapshot().tokens_today, 150);
+  const persisted: PersistedState = store.load();
+  assert.equal(persisted.tokensToday, 150);
+  assert.ok(persisted.dayEpoch);
+});
+
+test("a stale day resets the daily counter but not the session total", () => {
+  const store = new MemoryStateStore({ dayEpoch: 1_000_000, tokensToday: 9_999 });
+  const bridge = new BuddyBridge(new FakeTransport(), store);
+  bridge.noteAssistantUsage(5);
+  const snapshot = bridge.buildSnapshot();
+  assert.equal(snapshot.tokens, 5);
+  assert.equal(snapshot.tokens_today, 5);
+});
+
+test("permission prompt: device approval resolves the request", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  transport.clear();
+
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "rm -rf /tmp/scratch" });
+  await tick();
+
+  const snapshot = transport.lastSnapshot();
+  assert.equal(snapshot.waiting, 1);
+  assert.equal(snapshot.prompt.tool, "Bash");
+  assert.equal(snapshot.prompt.hint, "rm -rf /tmp/scratch");
+  assert.match(snapshot.msg, /^approve: Bash$/);
+  const id = snapshot.prompt.id as string;
+  assert.ok(id.length > 0 && id.length <= 39);
+
+  transport.fromDevice({ cmd: "permission", id, decision: "once" });
+  assert.equal(await pending, "once");
+
+  const cleared = transport.lastSnapshot();
+  assert.equal(cleared.prompt, undefined);
+  assert.equal(cleared.waiting, 0);
+  await bridge.stop();
+});
+
+test("permission prompt: deny is reported as deny", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  const pending = bridge.requestApproval({ tool: "Write", hint: "~/.ssh/id_rsa" });
+  await tick();
+  const id = transport.lastSnapshot().prompt.id as string;
+  transport.fromDevice({ cmd: "permission", id, decision: "deny" });
+  assert.equal(await pending, "deny");
+  await bridge.stop();
+});
+
+test("a decision for a stale prompt id is ignored", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "ls" });
+  await tick();
+  transport.fromDevice({ cmd: "permission", id: "not-the-id", decision: "once" });
+  await tick();
+  assert.equal(transport.lastSnapshot().waiting, 1, "still waiting for the real decision");
+  const id = transport.lastSnapshot().prompt.id as string;
+  transport.fromDevice({ cmd: "permission", id, decision: "deny" });
+  assert.equal(await pending, "deny");
+  await bridge.stop();
+});
+
+test("no decision within the timeout surfaces as timeout", async () => {
+  const { bridge, start } = makeBridge({ approvalTimeoutMs: 60 });
+  await start();
+  assert.equal(await bridge.requestApproval({ tool: "Bash", hint: "sleep" }), "timeout");
+  await bridge.stop();
+});
+
+test("the local terminal answer wins the race against the device", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  const pending = bridge.requestApproval({
+    tool: "Bash",
+    hint: "git push",
+    localPrompt: async () => true,
+  });
+  assert.equal(await pending, "once");
+  // And the device is no longer showing a prompt.
+  assert.equal(transport.lastSnapshot().prompt, undefined);
+  await bridge.stop();
+});
+
+test("a dismissed local dialog does not invent a decision", async () => {
+  const { bridge, transport, start } = makeBridge({ approvalTimeoutMs: 80 });
+  await start();
+  const pending = bridge.requestApproval({
+    tool: "Bash",
+    hint: "git push",
+    localPrompt: async () => null, // user pressed Escape in the terminal
+  });
+  assert.equal(await pending, "timeout");
+  assert.equal(transport.lastSnapshot().prompt, undefined);
+  await bridge.stop();
+});
+
+test("approvals are queued: one device prompt at a time", async () => {
+  const { bridge, transport, start } = makeBridge({ approvalTimeoutMs: 200 });
+  await start();
+  transport.clear();
+
+  const first = bridge.requestApproval({ tool: "Bash", hint: "one" });
+  const second = bridge.requestApproval({ tool: "Write", hint: "two" });
+  await tick();
+
+  const withPrompt = transport.snapshots().filter((snapshot) => snapshot.prompt);
+  assert.equal(withPrompt.length, 1, "only the first approval may be on screen");
+  assert.equal(withPrompt[0].prompt.hint, "one");
+  assert.equal(withPrompt[0].prompt.tool, "Bash");
+
+  transport.fromDevice({ cmd: "permission", id: withPrompt[0].prompt.id, decision: "once" });
+  assert.equal(await first, "once");
+  await tick();
+
+  const next = transport.snapshots().filter((snapshot) => snapshot.prompt);
+  assert.equal(next[next.length - 1].prompt.hint, "two");
+  transport.fromDevice({ cmd: "permission", id: next[next.length - 1].prompt.id, decision: "deny" });
+  assert.equal(await second, "deny");
+  await bridge.stop();
+});
+
+test("a dropped link releases pending approvals as unavailable", async () => {
+  const { bridge, transport, start } = makeBridge({ approvalTimeoutMs: 5_000 });
+  await start();
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "long running question" });
+  await tick();
+  transport.setState({ connected: false, error: "link lost" });
+  assert.equal(await pending, "unavailable");
+  await bridge.stop();
+});
+
+test("requestApproval is a no-op when disconnected or policy is off", async () => {
+  const { bridge, start } = makeBridge();
+  await start();
+  await bridge.stop();
+  assert.equal(await bridge.requestApproval({ tool: "Bash", hint: "ls" }), "unavailable");
+
+  const fresh = makeBridge();
+  await fresh.start();
+  fresh.bridge.config.approvals = "off";
+  assert.equal(await fresh.bridge.requestApproval({ tool: "Bash", hint: "ls" }), "unavailable");
+  await fresh.bridge.stop();
+});
+
+test("aborted tool call cancels the device prompt", async () => {
+  const { bridge, transport, start } = makeBridge({ approvalTimeoutMs: 5_000 });
+  await start();
+  const controller = new AbortController();
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "sleep 100", signal: controller.signal });
+  await tick();
+  assert.equal(transport.lastSnapshot().prompt.hint, "sleep 100");
+  controller.abort();
+  assert.equal(await pending, "unavailable");
+  assert.equal(transport.lastSnapshot().prompt, undefined);
+  await bridge.stop();
+});
+
+test("keepalive re-sends the snapshot even with no state change", async () => {
+  const { bridge, transport, start } = makeBridge({ keepaliveMs: 40 });
+  await start();
+  transport.clear();
+  await tick(140);
+  assert.ok(transport.snapshots().length >= 2, "expected at least two keepalive snapshots");
+  await bridge.stop();
+});
+
+test("snapshots are coalesced within minSnapshotGapMs", async () => {
+  const { bridge, transport, start } = makeBridge({ minSnapshotGapMs: 80 });
+  await start();
+  transport.clear();
+  bridge.noteAgentStart();
+  bridge.noteToolStart("a", "bash", "ls");
+  bridge.noteToolEnd("a", false);
+  // One burst in, one burst out: the three state changes share a single frame.
+  assert.equal(transport.snapshots().length, 0, "state changes must not each send a frame");
+  await tick(140);
+  assert.equal(transport.snapshots().length, 1, "exactly one coalesced follow-up");
+  await bridge.stop();
+});
+
+test("nothing is written while disconnected", () => {
+  const { bridge, transport } = makeBridge();
+  bridge.noteAgentStart();
+  bridge.noteToolStart("a", "bash", "ls");
+  assert.equal(transport.sent.length, 0);
+});
+
+test("folder push follows the char_begin/file/chunk/file_end/char_end handshake", async () => {
+  const transport = new FakeTransport();
+  const bridge = new BuddyBridge(transport, new MemoryStateStore());
+  await bridge.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+  await transport.connect();
+
+  // Scripted device: ack every command, accounting per file exactly like
+  // firmware xfer.h (_xWritten resets on `file`, `file_end` compares against size).
+  let fileBytes = 0;
+  let totalBytes = 0;
+  let currentSize = 0;
+  const originalWrite = transport.write.bind(transport);
+  transport.clear(); // drop the connect burst (time/owner/status/snapshot)
+  transport.write = (line: string) => {
+    originalWrite(line);
+    const message = JSON.parse(line) as Record<string, any>;
+    if (message.cmd === undefined) return;
+    if (message.cmd === "file") currentSize = message.size;
+    if (message.cmd === "chunk") {
+      const size = Buffer.from(message.d, "base64").length;
+      fileBytes += size;
+      totalBytes += size;
+    }
+    const ack: Record<string, unknown> = { ack: message.cmd, ok: true, n: 0 };
+    if (message.cmd === "chunk") ack.n = fileBytes;
+    if (message.cmd === "file_end") {
+      ack.n = fileBytes;
+      if (fileBytes !== currentSize) {
+        ack.ok = false;
+        ack.error = `wrote ${fileBytes} of ${currentSize}`;
+      }
+      fileBytes = 0;
+    }
+    if (message.cmd === "char_end") ack.n = totalBytes;
+    transport.fromDevice(ack);
+  };
+
+  const files = [
+    { name: "manifest.json", data: Buffer.from(JSON.stringify({ name: "bufo" })) },
+    { name: "idle_0.gif", data: Buffer.from("GIF89a".repeat(70)) }, // 420 bytes -> 2 chunks
+  ];
+  const result = await bridge.pushCharacter(files, { name: "bufo" });
+  assert.deepEqual(result, { ok: true });
+  assert.equal(totalBytes, files.reduce((sum, file) => sum + file.data.length, 0));
+
+  assert.deepEqual(
+    transport.commands().map((message) => message.cmd),
+    [
+      "char_begin",
+      "file", // manifest.json (25 bytes)
+      "chunk",
+      "file_end",
+      "file", // idle_0.gif (420 bytes at 256 raw bytes per chunk)
+      "chunk",
+      "chunk",
+      "file_end",
+      "char_end",
+    ],
+  );
+  assert.equal(transport.commands("char_begin")[0].total, files.reduce((sum, file) => sum + file.data.length, 0));
+  await bridge.stop();
+});
+
+test("folder push stops at the first failed ack", async () => {
+  const transport = new FakeTransport();
+  const bridge = new BuddyBridge(transport, new MemoryStateStore());
+  await bridge.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+  await transport.connect();
+  transport.write = (line: string) => {
+    const message = JSON.parse(line) as Record<string, any>;
+    if (message.cmd === "char_begin") {
+      transport.fromDevice({ ack: "char_begin", ok: false, n: 0, error: "need 100K, have 4K" });
+    }
+  };
+  const result = await bridge.pushCharacter([{ name: "big.gif", data: Buffer.alloc(10) }], { name: "big" });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /need 100K/);
+  await bridge.stop();
+});
+
+test("sendCommand times out when the device stops acking", async () => {
+  const { bridge, start } = makeBridge();
+  await start();
+  const ack = await bridge.sendCommand("name", { name: "Ghost" }, 40);
+  assert.equal(ack.ok, false);
+  assert.match(String(ack.error), /timeout/);
+  await bridge.stop();
+});
+
+test("sendCommand refuses to overlap the same command name", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  const first = bridge.sendCommand("name", { name: "A" }, 5_000);
+  const second = await bridge.sendCommand("name", { name: "B" }, 50);
+  assert.equal(second.ok, false);
+  assert.match(String(second.error), /in flight/);
+  transport.fromDevice({ ack: "name", ok: true });
+  assert.equal((await first).ok, true);
+  await bridge.stop();
+});
+
+test("turn events are opt-in and size-guarded", () => {
+  const { bridge, transport } = makeBridge();
+  bridge.sendTurn("assistant", [{ type: "text", text: "hi" }]);
+  assert.equal(transport.sent.length, 0, "must not send while disabled or disconnected");
+});
+
+test("stopping says goodbye with total:0", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  bridge.noteAgentStart();
+  transport.clear();
+  await bridge.stop();
+  const lines = transport.snapshots();
+  assert.equal(lines.length, 1, "exactly one farewell snapshot");
+  assert.equal(lines[0].total, 0);
+  assert.equal(lines[0].running, 0);
+  assert.equal(lines[0].msg, "idle");
+});
+
+test("explicit config wins over persisted state; persisted fills the rest", async () => {
+  const store = new MemoryStateStore({ approvals: "off", device: "SA:VED", enabled: true });
+  const transport = new FakeTransport();
+  const bridge = new BuddyBridge(transport, store);
+  await bridge.start({ approvals: "all", minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+  assert.equal(bridge.config.approvals, "all", "an explicit policy must not be overwritten by the saved one");
+  assert.equal(bridge.config.device, "SA:VED", "unsupplied settings should come from disk");
+  await bridge.stop();
+
+  const inherit = new BuddyBridge(new FakeTransport(), store);
+  await inherit.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+  assert.equal(inherit.config.approvals, "off", "with nothing explicit, the saved policy applies");
+  await inherit.stop();
+});

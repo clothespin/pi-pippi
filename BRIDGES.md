@@ -21,6 +21,7 @@ one is.
 | --------------- | -------------------------------------------- | ------------- | ------------------------------------------------------------------ |
 | Claude          | Claude desktop app (macOS / Windows)         | ✅ shipped    | Developer Mode → Open Hardware Buddy…; see [README.md](README.md). |
 | Claude Code CLI | Tap the CLI session via a companion process  | 💡 proposed   | Would let headless / SSH sessions drive the pet.                   |
+| pi              | pi extension + Python BLE worker             | 🚧 in progress | Ships here: [`bridges/pi/`](bridges/pi/README.md). Unit-tested against a simulated device; not yet flown on hardware. |
 | OpenAI Codex CLI| Companion process watches `codex` log stream | 💡 proposed   | Needs stable event hooks from Codex CLI.                           |
 | Cursor          | VS Code–style IDE listener                   | 💡 proposed   | Would expose agent runs happening inside Cursor.                   |
 | Cline           | VS Code extension side-channel               | 💡 proposed   | Extension API exposes run state.                                   |
@@ -81,6 +82,11 @@ The path of least resistance:
 If you ship a bridge — first-party or community — open a PR adding a
 row to the table above with a link. We'll keep the list honest about
 status even if the code lives in your repo, not this one.
+
+[`bridges/pi/`](bridges/pi/README.md) is a worked example of all of the
+above: pi lifecycle events → heartbeat snapshots, a `tool_call` gate whose
+decision races the device buttons against the terminal dialog, status polls,
+and the folder-push sender.
 
 ## A note on naming
 

@@ -1,0 +1,9 @@
+# Python dependencies for the BLE worker (worker/buddy_ble.py). Needs Python 3.10+.
+#
+#   python3 -m venv ~/.venvs/pi-buddy
+#   . ~/.venvs/pi-buddy/bin/activate
+#   pip install -r bridges/pi/worker/requirements.txt
+#
+# Then point the bridge at that interpreter:
+#   PI_BUDDY_PYTHON=~/.venvs/pi-buddy/bin/python pi -e ./bridges/pi
+bleak>=0.22

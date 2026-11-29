@@ -1,0 +1,164 @@
+# pi ↔ Buddy desk-pet bridge
+
+A [pi](https://github.com/earendil-works/pi) extension that streams a live pi
+session to an M5Stack desk pet over Bluetooth Low Energy, and turns the
+pet's **A** / **B** buttons into approve / deny for risky tool calls.
+
+It speaks the agent-neutral protocol in
+[REFERENCE.md](../../REFERENCE.md), so the firmware needs no changes — this
+is the "pi" row in [BRIDGES.md](../../BRIDGES.md).
+
+```
+pi session ──events──▶ bridge.ts ──NDJSON──▶ worker/buddy_ble.py ──BLE──▶ M5StickS3
+                          ▲   (in-process)        (child process)
+                          │                                  │
+                     {"cmd":"permission", …} ◀────────────────┘
+```
+
+## Why a Python child process
+
+pi runs in Node, and Node has no maintained cross-platform BLE stack that
+handles LE Secure Connections pairing + bonding. `bleak` does, on Linux,
+macOS and Windows. So the Node side owns session state, framing and policy,
+and delegates radio I/O to a short-lived Python worker that speaks one JSON
+object per line on stdin/stdout. If the worker dies, the bridge degrades to
+"disconnected" — it never takes a pi session down with it.
+
+## Install
+
+Requirements: Node 20+ (pi itself), Python 3.10+, and BlueZ on Linux.
+
+```bash
+python3 -m venv ~/.venvs/pi-buddy
+~/.venvs/pi-buddy/bin/pip install -r bridges/pi/worker/requirements.txt
+
+pi -e ./bridges/pi            # try it
+```
+
+For regular use, add it to `~/.pi/agent/settings.json` so it auto-loads and
+can be hot-reloaded with `/reload`:
+
+```json
+{ "extensions": ["./bridges/pi"] }
+```
+
+## Use
+
+```
+/buddy scan                  find buddies (filters by NUS service UUID)
+/buddy connect             → pick one, or: /buddy connect AA:BB:CC:DD:EE:FF
+/buddy status              link, battery, encryption, tokens, last snapshot
+/buddy approvals <policy>  off | dangerous | all
+/buddy name <pet>          rename the pet on the device
+/buddy owner [name]        whose desk this is (git user.name by default)
+/buddy push <folder>       stream a GIF character pack to the device
+/buddy ping                poll {"cmd":"status"} and print the reply
+/buddy forget              unpair and stop auto-connecting
+/buddy on | off            disable the bridge without unloading it
+```
+
+Nothing is sent until you connect. Once connected, the bridge pushes a
+snapshot on change, a keepalive every 10s, and polls `status` every 15s —
+the budgets `REFERENCE.md` asks for. The footer shows
+`● Claude-A3F2 · 81% · busy` while linked.
+
+### Approvals
+
+`approvals: dangerous` (the default) is a deny-list, not a sandbox — pi
+still owns its own safety story. It gates `bash` calls matching a risky
+pattern (recursive delete, `sudo`/`doas`/`pkexec`, `dd` to a raw device,
+`mkfs`, shutdown/reboot, `curl … | sh`, `git push --force`,
+`git reset --hard` / `clean -fd`, `chmod -R`/`777`, writes under `/etc` or
+`/usr`, `DELETE TRUNCATE TABLE`, `kubectl`/`terraform`/`helm` apply-destroy,
+`aws delete|terminate`, …) plus `write`/`edit`/`apply_patch` calls that touch
+a sensitive file (`.env`, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `.netrc`,
+`id_rsa`, `credentials`, shell rc files) or an absolute path outside the
+workspace. The list lives in `approvals.ts` and is meant to be edited.
+`all` gates every tool call; `off` disables the gate but keeps the pet
+animating.
+
+When a call is gated you get **both** prompts at once: pi's confirm dialog in
+the terminal and `prompt:{id,tool,hint}` on the device. Whichever answers
+first wins and the other is dismissed, so the device is usable as the only
+interface (`/buddy` dialogs notwithstanding). No answer within 60s blocks the
+tool call with an explanation; set `PI_BUDDY_APPROVAL_TIMEOUT=0` to wait
+forever, or `PI_BUDDY_ON_TIMEOUT=allow` to fail open.
+
+If the link drops mid-approval the call is *not* silently allowed — the
+bridge reports that the buddy is unavailable and lets pi continue, which is
+the same posture as any other approval surface being unreachable.
+
+## Configuration
+
+Environment variables (all optional; every one is read at session start):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PI_BUDDY_DISABLE` | — | `1` loads the extension but keeps it off |
+| `PI_BUDDY_TRANSPORT` | `ble` | `ble` \| `simulate` \| `null` |
+| `PI_BUDDY_DEVICE` | saved device | address to auto-connect |
+| `PI_BUDDY_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` |
+| `PI_BUDDY_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
+| `PI_BUDDY_ON_TIMEOUT` | `block` | `block` \| `allow` |
+| `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
+| `PI_BUDDY_PYTHON` | `python3` | interpreter with `bleak` |
+| `PI_BUDDY_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
+| `PI_BUDDY_WIRE_LOG` | — | append every tx/rx line to a file |
+| `PI_BUDDY_STATE_DIR` | `$XDG_CACHE_HOME/pi-buddy` | where the device address, owner and daily token counter live |
+
+Settings that persist across sessions (`state.ts`): the paired address, the
+approvals policy, on/off, and the token counter — which resets at local
+midnight so the pet's "tokens today" matches a day of work, not a week. An
+explicit `PI_BUDDY_APPROVALS` / `PI_BUDDY_DEVICE` for one run wins over what
+was saved.
+
+## Development
+
+```bash
+cd bridges/pi
+node --test tests/                                   # 52 tests, no radio
+python3 -m unittest discover -s tests -p "test_*.py"  # 19 tests, worker framing
+node dev-run.mjs --smoke                             # end-to-end against the simulator
+```
+
+`tests/fake_worker.py` is a scripted device (acks, scans, connect failures)
+so the transport and the bridge are tested without a radio, and
+`dev-run.mjs` is the manual harness:
+
+```bash
+node dev-run.mjs                       # simulator: snapshots + a self-answered prompt
+node dev-run.mjs --ble --scan          # real radio: scan
+node dev-run.mjs --ble --target AA:BB:CC:DD:EE:FF --keep
+PI_BUDDY_WIRE_LOG=/tmp/wire.log node dev-run.mjs
+```
+
+To type-check against pi's real declarations (they are provided by the host,
+not vendored):
+
+```bash
+npm install --no-save @earendil-works/pi-coding-agent typescript
+bunx tsc --noEmit --strict --target ES2022 --module nodenext \
+  --moduleResolution nodenext --allowImportingTsExtensions index.ts
+```
+
+## Notes and known gaps
+
+- **Protocol limits are enforced locally.** `REFERENCE.md` caps a device line
+  at 1024 bytes, so `protocol.ts` trims `msg`, drops oldest transcript
+  entries, and finally refuses to send rather than emit a line the firmware
+  would drop mid-parse. Folder pushes use 256-byte base64 chunks, matching
+  `src/xfer.h`.
+- **Turn events are off by default.** Current firmware ignores
+  `{"evt":"turn"}`; the flag exists for a firmware that grows a use for it.
+- **Discovery is by service UUID, not name.** The firmware advertises
+  `Claude-XXXX` today, which [BRIDGES.md](../../BRIDGES.md) warns will
+  change; the worker filters on the Nordic UART UUID and offers
+  `--name-prefix` if you want to narrow a noisy scan.
+- **Pairing.** LE Secure Connections uses a passkey the device shows; type it
+  in the OS pairing prompt. Bonding is recommended — the pet re-pairs on
+  every boot otherwise. `/buddy forget` unpairs.
+- **Daily token counter counts output tokens only**, since that is what pi
+  reports per assistant message.
+- **Headless pi** (`-p`, `--mode json`) still drives the pet, including
+  snapshots and `running`/`waiting` state, but there is no terminal dialog to
+  race, so gated calls wait for the device or the timeout.

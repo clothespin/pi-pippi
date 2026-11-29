@@ -1,0 +1,581 @@
+/**
+ * pi <-> Buddy desk-pet bridge.
+ *
+ * Watches a pi session and pushes the agent-neutral JSON feed the firmware
+ * speaks (REFERENCE.md) over BLE, and turns the device's A/B buttons into
+ * approve/deny for risky tool calls.
+ *
+ * Layout:
+ *   index.ts      this file — pi events + /buddy command
+ *   bridge.ts     session model, snapshot rendering, prompt gate, folder push
+ *   approvals.ts  which tool calls deserve an interrupt
+ *   transport.ts  child-process BLE worker client
+ *   state.ts      persisted device + daily token counter
+ *   worker/       buddy_ble.py (bleak) — the only BLE code
+ *
+ * Run:
+ *   pi -e ./bridges/pi             # or list the dir in settings.json "extensions"
+ *   /buddy scan
+ *   /buddy connect AA:BB:CC:DD:EE:FF
+ *
+ * Env:
+ *   PI_BUDDY_DISABLE=1                 load but stay off
+ *   PI_BUDDY_TRANSPORT=ble|simulate|null
+ *   PI_BUDDY_APPROVALS=off|dangerous|all
+ *   PI_BUDDY_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
+ *   PI_BUDDY_ON_TIMEOUT=block|allow    default block
+ *   PI_BUDDY_OWNER=<name>              default: git user.name, else $USER
+ *   PI_BUDDY_DEVICE=<address>          override the saved device
+ *   PI_BUDDY_PYTHON=<path>             default python3
+ *   PI_BUDDY_TURN_EVENTS=1             send {"evt":"turn"} (firmware ignores today)
+ *   PI_BUDDY_WIRE_LOG=<path>           append every tx/rx line for debugging
+ *   PI_BUDDY_STATE_DIR=<dir>           default $XDG_CACHE_HOME/pi-buddy
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+import { classifyToolCall, parsePolicy, previewInput } from "./approvals.ts";
+import { BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
+import { truncateBytes } from "./protocol.ts";
+import { FileStateStore, guessOwner } from "./state.ts";
+import { NullTransport, WorkerTransport, type BridgeTransport } from "./transport.ts";
+
+const STATUS_KEY = "buddy";
+
+interface ContentBlockLike {
+  type: string;
+  text?: string;
+  id?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+}
+
+function envFlag(value: string | undefined): boolean {
+  return ["1", "true", "on", "yes"].includes((value ?? "").trim().toLowerCase());
+}
+
+function envInt(value: string | undefined, fallback: number): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function makeTransport(): BridgeTransport {
+  const mode = (process.env.PI_BUDDY_TRANSPORT ?? "ble").trim().toLowerCase();
+  if (mode === "null" || mode === "none" || mode === "off") return new NullTransport();
+  if (mode === "simulate" || mode === "sim") return new WorkerTransport({ mode: "simulate" });
+  return new WorkerTransport({ mode: "ble" });
+}
+
+/** Map pi assistant content onto the Anthropic-style blocks REFERENCE.md expects. */
+export function toAnthropicBlocks(content: ContentBlockLike[]): Array<Record<string, unknown>> {
+  const blocks: Array<Record<string, unknown>> = [];
+  for (const block of content) {
+    if (block.type === "text" && block.text) blocks.push({ type: "text", text: block.text });
+    else if (block.type === "toolCall") {
+      blocks.push({ type: "tool_use", id: block.id, name: block.name, input: block.arguments ?? {} });
+    }
+  }
+  return blocks;
+}
+
+export default function activate(pi: ExtensionAPI): void {
+  const store = new FileStateStore();
+  let lastCtx: ExtensionContext | undefined;
+  let lastError = "";
+
+  const bridge = new BuddyBridge(makeTransport(), store, {
+    onLog: (level, message) => {
+      if (level === "error") lastError = message;
+      if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`buddy: ${message}`, "warning");
+    },
+    onStatus: () => renderStatus(lastCtx),
+  });
+
+  const disabled = envFlag(process.env.PI_BUDDY_DISABLE);
+  const onTimeoutAllow = (process.env.PI_BUDDY_ON_TIMEOUT ?? "block").trim().toLowerCase() === "allow";
+
+  // ------------------------------------------------------------------ startup
+
+  pi.on("session_start", async (event, ctx) => {
+    lastCtx = ctx;
+    if (disabled) {
+      renderStatus(ctx);
+      return;
+    }
+    try {
+      await bridge.start({
+        owner: guessOwner(),
+        device: process.env.PI_BUDDY_DEVICE,
+        approvals: parsePolicy(process.env.PI_BUDDY_APPROVALS),
+        approvalTimeoutMs: envInt(process.env.PI_BUDDY_APPROVAL_TIMEOUT, 60) * 1000,
+        turnEvents: envFlag(process.env.PI_BUDDY_TURN_EVENTS),
+      });
+    } catch (error) {
+      // A missing BLE stack or python must never break a pi session.
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    bridge.noteSession(String((event as { reason?: string }).reason ?? "startup"));
+    renderStatus(ctx);
+  });
+
+  pi.on("session_shutdown", async (_event, ctx) => {
+    try {
+      ctx.ui.setStatus?.(STATUS_KEY, undefined);
+    } catch {
+      /* TUI already gone */
+    }
+    await bridge.stop();
+  });
+
+  // --------------------------------------------------------------- live state
+
+  pi.on("agent_start", async (_event, ctx) => {
+    lastCtx = ctx;
+    bridge.noteAgentStart();
+    renderStatus(ctx);
+  });
+
+  pi.on("agent_settled", async (event, ctx) => {
+    lastCtx = ctx;
+    bridge.noteAgentSettled(Boolean((event as { aborted?: boolean }).aborted));
+    renderStatus(ctx);
+  });
+
+  pi.on("tool_execution_start", async (event, ctx) => {
+    lastCtx = ctx;
+    const args = (event.args ?? {}) as Record<string, unknown>;
+    bridge.noteToolStart(event.toolCallId, event.toolName, previewInput(event.toolName, args));
+  });
+
+  pi.on("tool_execution_end", async (event) => {
+    bridge.noteToolEnd(event.toolCallId, Boolean(event.isError));
+  });
+
+  // pi's own blocking dialogs: report "waiting" without offering the device a
+  // decision it cannot deliver (the prompt object implies answerability).
+  pi.on("ui_prompt_start", async (event, ctx) => {
+    lastCtx = ctx;
+    bridge.noteUiPrompt(true, String((event as { kind?: string }).kind ?? ""), (event as { title?: string }).title);
+    renderStatus(ctx);
+  });
+
+  pi.on("ui_prompt_end", async (_event, ctx) => {
+    lastCtx = ctx;
+    bridge.noteUiPrompt(false);
+    renderStatus(ctx);
+  });
+
+  pi.on("message_end", async (event) => {
+    const message = event.message as unknown as
+      | { role?: string; usage?: { output?: number }; content?: ContentBlockLike[] }
+      | undefined;
+    if (message?.role !== "assistant") return;
+    const output = message.usage?.output;
+    if (typeof output === "number") bridge.noteAssistantUsage(output);
+  });
+
+  // REFERENCE.md turn events. Current firmware ignores them, so they are
+  // opt-in and always size-capped by protocol.ts.
+  pi.on("turn_end", async (event) => {
+    const message = event.message as unknown as { role?: string; content?: ContentBlockLike[] } | undefined;
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) return;
+    const blocks = toAnthropicBlocks(message.content);
+    if (blocks.length > 0) bridge.sendTurn("assistant", blocks);
+  });
+
+  // ------------------------------------------------------------- approval gate
+
+  pi.on("tool_call", async (event, ctx) => {
+    lastCtx = ctx;
+    if (disabled || !bridge.isEnabled || !bridge.connected || bridge.config.approvals === "off") {
+      return undefined;
+    }
+
+    const input = (event.input ?? {}) as Record<string, unknown>;
+    const decision = classifyToolCall(bridge.config.approvals, event.toolName, input, { cwd: ctx.cwd });
+    if (!decision.gate) return undefined;
+
+    const preview = truncateBytes(previewInput(event.toolName, input), 200);
+    const localPrompt = ctx.hasUI
+      ? async (signal: AbortSignal): Promise<boolean> => {
+          // confirm() resolves false when dismissed with Escape, which is a
+          // refusal. When the device answers first, bridge.ts aborts this
+          // signal and the dialog closes without counting as anything.
+          const answer = await ctx.ui.confirm(
+            `Allow ${decision.tool}?`,
+            `${preview}\n\nWhy: ${decision.risk ?? "policy"}\n\nThe buddy device shows the same prompt: A approves, B denies.`,
+            { signal },
+          );
+          return answer === true;
+        }
+      : undefined;
+
+    try {
+      ctx.ui.setStatus?.(STATUS_KEY, `⏳ approve ${decision.tool}?  (device: A allow / B deny)`);
+    } catch {
+      /* no TUI */
+    }
+
+    const outcome: ApprovalOutcome = await bridge.requestApproval({
+      tool: decision.tool,
+      hint: decision.hint,
+      signal: ctx.signal,
+      localPrompt,
+    });
+    renderStatus(ctx);
+
+    if (outcome === "once") return undefined;
+    if (outcome === "deny") {
+      return { block: true, reason: `Denied on the buddy device (risk: ${decision.risk ?? decision.tool}).` };
+    }
+    if (outcome === "timeout") {
+      if (onTimeoutAllow) return undefined;
+      return {
+        block: true,
+        reason: `No approval within ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s (risk: ${decision.risk ?? "policy"}). Re-run the request, or use /buddy approvals off.`,
+      };
+    }
+    // "unavailable": link vanished (or the call was aborted). Don't strand pi.
+    notify(ctx, "Buddy unavailable during approval; letting pi continue.", "warning");
+    return undefined;
+  });
+
+  // ------------------------------------------------------------ /buddy command
+
+  pi.registerCommand("buddy", {
+    description: "Desk-pet bridge: status, connect, approvals, character push",
+    getArgumentCompletions: (prefix: string) => {
+      const options = [
+        "status",
+        "scan",
+        "connect",
+        "forget",
+        "on",
+        "off",
+        "approvals",
+        "name",
+        "owner",
+        "push",
+        "ping",
+        "help",
+      ];
+      const trimmed = prefix.trim();
+      const matches = options.filter((option) => option.startsWith(trimmed));
+      return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
+    },
+    handler: async (args: string, ctx: ExtensionContext) => {
+      lastCtx = ctx;
+      const [sub = "status", ...rest] = args.trim().split(/\s+/);
+      switch (sub) {
+        case "status": {
+          await showStatus(ctx);
+          break;
+        }
+        case "scan": {
+          await scan(ctx);
+          break;
+        }
+        case "connect": {
+          await connect(rest.join(" "), ctx);
+          break;
+        }
+        case "forget": {
+          if (bridge.connected) await bridge.sendCommand("unpair");
+          store.save({ device: undefined, deviceName: undefined });
+          notify(ctx, "Forgot buddy; it will not auto-connect.", "info");
+          renderStatus(ctx);
+          break;
+        }
+        case "on":
+        case "off": {
+          bridge.setEnabled(sub === "on");
+          renderStatus(ctx);
+          notify(ctx, `Buddy bridge ${sub}.`, "info");
+          break;
+        }
+        case "approvals": {
+          const policy = parsePolicy(rest.join(" "));
+          if (!policy) {
+            notify(ctx, `Approvals: ${bridge.config.approvals}. Set with /buddy approvals off|dangerous|all`, "info");
+            break;
+          }
+          bridge.config.approvals = policy;
+          store.save({ approvals: policy });
+          notify(ctx, `Approvals: ${policy}.`, "info");
+          renderStatus(ctx);
+          break;
+        }
+        case "name": {
+          const name = rest.join(" ").trim();
+          if (!name) {
+            notify(ctx, "Usage: /buddy name <pet name>", "info");
+            break;
+          }
+          const ack = await bridge.sendCommand("name", { name: truncateBytes(name, 24) });
+          notify(ctx, ack.ok ? `Named the pet “${name}”.` : `Name failed: ${ack.error ?? "no ack"}`, ack.ok ? "info" : "error");
+          break;
+        }
+        case "owner": {
+          const name = rest.join(" ").trim() || guessOwner();
+          if (!name) {
+            notify(ctx, "Usage: /buddy owner <name>", "info");
+            break;
+          }
+          bridge.config.owner = name;
+          const ack = await bridge.sendCommand("owner", { name: truncateBytes(name, 24) });
+          notify(ctx, ack.ok ? `Owner set to ${name}.` : `Owner failed: ${ack.error ?? "no ack"}`, ack.ok ? "info" : "error");
+          break;
+        }
+        case "ping": {
+          const status = await bridge.pollStatus();
+          notify(
+            ctx,
+            status
+              ? `Buddy replied: ${JSON.stringify(status).slice(0, 200)}`
+              : "No status reply from buddy.",
+            status ? "info" : "warning",
+          );
+          break;
+        }
+        case "push": {
+          await pushCharacter(rest.join(" ").trim(), ctx);
+          break;
+        }
+        default: {
+          notify(
+            ctx,
+            [
+              "/buddy status              connection, battery, policy, tokens",
+              "/buddy scan                scan for NUS devices",
+              "/buddy connect [address]   connect (no arg = scan and pick)",
+              "/buddy forget              unpair and forget the device",
+              "/buddy on|off              enable/disable the bridge",
+              "/buddy approvals <policy>  off | dangerous | all",
+              "/buddy name <name>         rename the pet",
+              "/buddy owner [name]        set the owner name",
+              "/buddy push <folder>       stream a character pack",
+              "/buddy ping                poll the device",
+            ].join("\n"),
+            "info",
+          );
+        }
+      }
+    },
+  });
+
+  // -------------------------------------------------------------------- helpers
+
+  function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void {
+    try {
+      ctx.ui.notify?.(message, level);
+    } catch {
+      /* headless modes no-op */
+    }
+  }
+
+  function setStatus(ctx: ExtensionContext, text: string | undefined): void {
+    try {
+      ctx.ui.setStatus?.(STATUS_KEY, text);
+    } catch {
+      /* headless modes no-op */
+    }
+  }
+
+  function renderStatus(ctx?: ExtensionContext): void {
+    if (!ctx || !ctx.hasUI) return;
+    if (disabled) return setStatus(ctx, "buddy off (PI_BUDDY_DISABLE)");
+    if (!bridge.isEnabled) return setStatus(ctx, "buddy off");
+    const state = bridge.state;
+    if (!state.connected) {
+      return setStatus(ctx, `○ buddy: disconnected${state.error ? ` — ${state.error}` : ""}`);
+    }
+    const status = bridge.status;
+    const snapshot = bridge.buildSnapshot();
+    const parts = [`● ${state.name ?? bridge.config.device ?? "buddy"}`];
+    if (status?.bat?.pct !== undefined) parts.push(`${status.bat.pct}%`);
+    if (status?.sec === false) parts.push("insecure");
+    parts.push(snapshot.running ? "busy" : snapshot.waiting ? "waiting" : "idle");
+    setStatus(ctx, parts.join(" · "));
+  }
+
+  async function showStatus(ctx: ExtensionContext): Promise<void> {
+    if (bridge.connected) await bridge.pollStatus();
+    const status = bridge.status;
+    const snapshot = bridge.buildSnapshot();
+    const state = bridge.state;
+    const lines = [
+      `Buddy bridge: ${bridge.isEnabled ? "enabled" : "disabled"} (transport: ${bridge.kind})`,
+      `Link: ${
+        state.connected
+          ? `connected — ${state.name ?? "unnamed"} ${state.address ?? ""}${state.mtu ? ` mtu ${state.mtu}` : ""}`.trim()
+          : `disconnected${state.error ? ` — ${state.error}` : ""}`
+      }`,
+      `Encryption: ${status?.sec === undefined ? "unknown (poll /buddy ping)" : status.sec ? "LE Secure Connections" : "none"}`,
+      `Battery: ${
+        status?.bat?.pct !== undefined
+          ? `${status.bat.pct}% (${status.bat.mV ?? "?"}mV${status.bat.mA !== undefined ? `, ${status.bat.mA}mA` : ""}${status.bat.usb ? ", USB" : ""})`
+          : "unknown"
+      }`,
+      `Device: up ${status?.sys?.up ?? "?"}s, free heap ${status?.sys?.heap ?? "?"}, fs free ${status?.sys?.fsFree ?? "?"}`,
+      `Pet: level ${status?.stats?.lvl ?? "?"}, approved ${status?.stats?.appr ?? 0}, denied ${status?.stats?.deny ?? 0}`,
+      `Approvals: ${bridge.config.approvals}, timeout ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s → ${onTimeoutAllow ? "allow" : "block"}`,
+      `Tokens: ${snapshot.tokens} this session, ${snapshot.tokens_today} today`,
+      `Snapshot: total ${snapshot.total} running ${snapshot.running} waiting ${snapshot.waiting} msg "${snapshot.msg}"`,
+    ];
+    if (lastError) lines.push(`Last error: ${lastError}`);
+    notify(ctx, lines.join("\n"), "info");
+    renderStatus(ctx);
+  }
+
+  async function scan(ctx: ExtensionContext): Promise<void> {
+    setStatus(ctx, "buddy: scanning…");
+    const results = await bridge.scan(8000);
+    setStatus(ctx, undefined);
+    if (results.length === 0) {
+      notify(
+        ctx,
+        "No buddy devices found. Wake the device with a button press and check settings → bluetooth.",
+        "warning",
+      );
+      return;
+    }
+    notify(ctx, results.map((r) => `${r.name || "unnamed"}  ${r.address}  ${r.rssi ?? "?"}dBm`).join("\n"), "info");
+  }
+
+  async function connect(target: string, ctx: ExtensionContext): Promise<void> {
+    let chosen = target.trim();
+    if (!chosen) {
+      setStatus(ctx, "buddy: scanning…");
+      const results = await bridge.scan(8000);
+      setStatus(ctx, undefined);
+      if (results.length === 0) {
+        notify(ctx, "No buddy devices found.", "warning");
+        return;
+      }
+      if (!ctx.hasUI) {
+        notify(
+          ctx,
+          `Found: ${results.map((r) => `${r.name || "unnamed"} ${r.address}`).join(", ")}. Use /buddy connect <address>.`,
+          "info",
+        );
+        return;
+      }
+      const pick = await ctx.ui.select(
+        "Connect to which buddy?",
+        results.map((r) => `${r.name || "unnamed"}  ${r.address}`),
+      );
+      if (!pick) return;
+      chosen = pick.trim().split(/\s+/).pop() ?? "";
+    }
+    if (!chosen) return;
+    setStatus(ctx, `buddy: connecting to ${chosen}…`);
+    await bridge.connectTo(chosen);
+    // The worker reports the link asynchronously; give it a few seconds.
+    for (let attempt = 0; attempt < 20 && !bridge.connected; attempt++) await sleep(500);
+    if (bridge.connected) {
+      await bridge.pollStatus();
+      notify(ctx, `Connected to ${bridge.state.name ?? chosen}.`, "info");
+    } else {
+      notify(
+        ctx,
+        `Could not connect to ${chosen}${bridge.state.error ? `: ${bridge.state.error}` : ""}. If pairing starts, type the 6-digit passkey the device shows.`,
+        "error",
+      );
+    }
+    renderStatus(ctx);
+  }
+
+  async function pushCharacter(dir: string, ctx: ExtensionContext): Promise<void> {
+    if (!dir) {
+      notify(ctx, "Usage: /buddy push <folder>  (flat folder: manifest.json + GIFs)", "info");
+      return;
+    }
+    if (!bridge.connected) {
+      notify(ctx, "Not connected to a buddy.", "warning");
+      return;
+    }
+    const root = path.resolve(ctx.cwd ?? process.cwd(), dir);
+    const files = collectCharacterFiles(root);
+    if ("error" in files) {
+      notify(ctx, files.error, "error");
+      return;
+    }
+    if (files.length === 0) {
+      notify(ctx, `${root} has no transferable files.`, "warning");
+      return;
+    }
+    const packName = characterName(root, files);
+    const total = files.reduce((sum, file) => sum + file.data.length, 0);
+    notify(ctx, `Pushing “${packName}” (${files.length} files, ${total} bytes)…`, "info");
+    let lastBucket = -1;
+    const result = await bridge.pushCharacter(files, {
+      name: packName,
+      onProgress: (sent) => {
+        const bucket = Math.floor((sent / Math.max(1, total)) * 20);
+        if (bucket !== lastBucket) {
+          lastBucket = bucket;
+          setStatus(ctx, `buddy: push ${bucket * 5}%`);
+        }
+      },
+    });
+    setStatus(ctx, undefined);
+    notify(ctx, result.ok ? `Pushed “${packName}” to the buddy.` : `Push failed: ${result.error}`, result.ok ? "info" : "error");
+  }
+}
+
+/**
+ * Folder-push payload: flat, regular files, dotfiles skipped (REFERENCE.md).
+ * Returns { error } instead of throwing so callers can surface a clean message.
+ */
+export function collectCharacterFiles(
+  root: string,
+): Array<{ name: string; data: Buffer }> | { error: string } {
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch (error) {
+    return { error: `Cannot read ${root}: ${(error as Error).message}` };
+  }
+  const files: Array<{ name: string; data: Buffer }> = [];
+  for (const name of [...names].sort()) {
+    if (name.startsWith(".")) continue;
+    const full = path.join(root, name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size === 0) continue;
+    try {
+      files.push({ name, data: fs.readFileSync(full) });
+    } catch {
+      continue;
+    }
+  }
+  return files;
+}
+
+/** manifest.json "name" wins over the folder name, like the desktop bridge. */
+export function characterName(root: string, files: Array<{ name: string; data: Buffer }>): string {
+  const manifest = files.find((file) => file.name === "manifest.json");
+  if (manifest) {
+    try {
+      const parsed = JSON.parse(manifest.data.toString("utf8")) as { name?: unknown };
+      if (typeof parsed.name === "string" && parsed.name.trim()) return parsed.name.trim();
+    } catch {
+      /* fall back to the folder name */
+    }
+  }
+  return path.basename(root);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
