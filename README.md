@@ -5,14 +5,16 @@
 > and generalized to support multiple coding agents, not just Claude.
 
 A hardware desk pet for coding agents. The firmware runs on M5Stack
-(currently M5StickS3) devices and speaks a simple, agent-neutral BLE
-protocol so any desktop app or CLI bridge can push session state,
-permission prompts, and transcript snippets to the device — and read
+(currently M5StickS3 and M5Stack Core2) devices and speaks a simple,
+agent-neutral BLE protocol so any desktop app or CLI bridge can push session
+state, permission prompts, and transcript snippets to the device — and read
 approvals back.
 
 The first supported bridge is the **Claude** desktop app (Cowork / Claude
-Code). More coding agents are planned — see [BRIDGES.md](BRIDGES.md) for the
-current compatibility list and how to add a new one.
+Code). A bridge for the **[pi](https://github.com/earendil-works/pi)** coding
+agent ships in this repo under [`bridges/pi/`](bridges/pi/README.md); the
+rest are planned — see [BRIDGES.md](BRIDGES.md) for the current compatibility
+list and how to add a new one.
 
 > **Building your own device?** You don't need any of the firmware here.
 > See **[REFERENCE.md](REFERENCE.md)** for the wire protocol: Nordic UART
@@ -29,26 +31,47 @@ deny right from the device.
 
 ## Hardware
 
-The firmware targets **M5StickS3** with the Arduino framework and
-M5Unified for display, IMU, power, and button drivers. Ports to other
-M5Stack boards (Core2, AtomS3, etc.) are welcome — the codebase is
-structured around M5Unified so most drivers carry over.
+Two boards are supported, both via the Arduino framework and M5Unified:
+
+| Board | Panel | Input | Power |
+| ----- | ----- | ----- | ----- |
+| **M5StickS3** | 135×240 portrait ST7789V2 | A, B | PM1 |
+| **M5Stack Core2** | 320×240 landscape ILI9341 + capacitive touch | A, B, C, touch | AXP192 / AXP2101 |
+
+Everything board-specific lives in [`src/board.h`](src/board.h) and
+[`src/board.cpp`](src/board.cpp): the `W`/`H` panel geometry, the `BOARD_*`
+capability flags, power/battery reading, the canvas allocation (the Core2's
+150 KB framebuffer goes to PSRAM) and the touch layer. The rest of the
+firmware is written against those, so adding a third board means adding a
+block to `board.h` rather than hunting `if`s through the UI. Ports to other
+M5Stack boards (AtomS3, etc.) are welcome on the same terms.
 
 ## Flashing
 
 Install
 [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/),
-then:
+then pick your board:
 
 ```bash
-pio run -t upload
+pio run -e m5stick-s3   -t upload     # M5StickS3
+pio run -e m5stack-core2 -t upload    # M5Stack Core2
 ```
 
 If you're starting from a previously-flashed device, wipe it first:
 
 ```bash
-pio run -t erase && pio run -t upload
+pio run -e m5stack-core2 -t erase && pio run -e m5stack-core2 -t upload
 ```
+
+Both environments pin the same `espressif32` release (see the comments in
+[`platformio.ini`](platformio.ini)): `6.12.0`, whose Arduino core 2.0.17 is
+the last one that still ships the classic BLE GATT API
+[`src/ble_bridge.cpp`](src/ble_bridge.cpp) speaks — the 3.x cores replaced it
+with NimBLE. One platform version serves both boards, so switching
+environments reuses the same framework download rather than fetching a second
+one. The partition table is the framework's `no_ota.csv` (2 MB app, ~1.9 MB
+LittleFS for character packs), which stays inside 4 MB so any board revision
+works.
 
 Once running, you can also wipe everything from the device itself: **hold A
 → settings → reset → factory reset → tap twice**.
@@ -76,18 +99,76 @@ If discovery isn't finding the device:
 
 For other bridges, see [BRIDGES.md](BRIDGES.md).
 
+### pi
+
+```bash
+pi -e ./bridges/pi        # loads the bridge
+/buddy scan               # wake the device first (any button press)
+/buddy connect AA:BB:CC:DD:EE:FF
+```
+
+The bridge remembers the device and reconnects on the next session. Approval
+prompts appear in the terminal and on the device at the same time; the first
+answer wins. See [bridges/pi/README.md](bridges/pi/README.md) for setup
+(Python + `bleak` for the radio) and the rest of the `/buddy` commands.
+
 ## Controls
 
 |                         | Normal               | Pet         | Info        | Approval    |
 | ----------------------- | -------------------- | ----------- | ----------- | ----------- |
 | **A** (front)           | next screen          | next screen | next screen | **approve** |
 | **B** (right)           | scroll transcript    | next page   | next page   | **deny**    |
+| **C** (Core2 only)      | menu                 | menu        | menu        | menu        |
 | **Hold A**              | menu                 | menu        | menu        | menu        |
 | **Shake**               | dizzy                |             |             | —           |
 | **Face-down**           | nap (energy refills) |             |             |             |
 
+On the Core2 the panel is touch-capable and the buttons stay live, so the
+gestures map onto the same state machine instead of a second UI:
+
+| Gesture             | Does                                    |
+| ------------------- | --------------------------------------- |
+| tap                 | **A** — or the row / button under your finger |
+| tap *approve* / *deny* | answers the prompt (drawn as buttons) |
+| hold                | menu                                    |
+| swipe left / right  | **A** / **B**                           |
+
+Taps land on whatever was drawn there because the draw code registers its own
+hit rectangles (`hotAdd()` in `src/board.cpp`) — panels cannot drift out of
+sync with their touch targets.
+
 The screen auto-powers-off after 30s of no interaction (kept on while an
-approval prompt is up). Any button press wakes it.
+approval prompt is up). Any button press or touch wakes it; the wake tap is
+eaten, so brushing the panel on the way up can't approve a prompt.
+
+### Core2 notes
+
+Five things behave differently from the StickS3, four of them the PMIC or the
+IMU talking, not the UI:
+
+- **Menu → "turn off" is a hard off.** On the AXP192 that is a PMIC shutdown:
+  only the power button (or plugging in USB) brings it back — no button on the
+  side will wake it the way the StickS3's soft-off does.
+- **Beeps are louder.** Both boards have a speaker and the same chirps, but
+  the Core2's amp drives the whole room; every navigation press is audible
+  across a desk. `sound off` in settings silences it.
+- **Shake and face-down need re-tuning per desk.** The StickS3's IMU axes are
+  remapped by M5Unified; the Core2's MPU9250 is read as-mounted, so "face down
+  = nap" and "shake = dizzy" may need the device in a particular posture. If
+  they misfire, the thresholds are `SHAKE_*` in `src/main.cpp` and
+  `isFaceDown()`.
+- **Battery % comes from the PMIC**, not a voltage guess, so it steps rather
+  than drifts and says "full" more reliably than the StickS3's.
+- **A Core2 needs PSRAM.** The 320×240 sprite is 150KB and the Bluetooth stack
+  leaves no such block in internal RAM, so the canvas asks for PSRAM: v1.1 and
+  Grey boards (8MB) are fine, the original v1.0 has none and the firmware stops
+  at boot with `canvas alloc failed` and the heap numbers, rather than running
+  with an invisible pet.
+
+The Core2 blits a full 320×240 canvas out of PSRAM every frame — on the order
+of 30 ms over its SPI bus, so animation lands nearer 30fps than the StickS3's
+60. Nothing blocks on it; it is a visual ceiling, not a latency in the
+protocol.
 
 ## ASCII pets
 
@@ -166,6 +247,7 @@ one can drive the full behavior.
 ```
 src/
   main.cpp       — loop, state machine, UI screens
+  board.h/.cpp   — per-board geometry, power, canvas, touch + hit-testing
   buddy.cpp      — ASCII species dispatch + render helpers
   buddies/       — one file per species, seven anim functions each
   ble_bridge.cpp — Nordic UART service, line-buffered TX/RX
@@ -176,6 +258,7 @@ src/
 characters/      — example GIF character packs
 tools/           — generators and converters
 docs/            — images used by README
+bridges/pi/      — pi extension (TypeScript) + bleak BLE worker (Python)
 ```
 
 ## Docs
