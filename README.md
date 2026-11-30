@@ -99,7 +99,8 @@ it, but every later connection is refused until you do.
 Once paired, the bridge auto-reconnects whenever both sides are awake.
 Approval prompts appear in the terminal and on the device at the same time;
 the first answer wins. See [bridges/pi/README.md](bridges/pi/README.md) for
-setup (Python + `bleak` for the radio) and the rest of the `/buddy` commands.
+setup (BlueZ over D-Bus — nothing to install) and the rest of the `/buddy`
+commands.
 
 If discovery isn't finding the device:
 
@@ -364,7 +365,7 @@ src/
 characters/      — example GIF character packs
 tools/           — generators and converters
 docs/            — images used by README
-bridges/pi/      — pi extension (TypeScript) + bleak BLE worker (Python)
+bridges/pi/      — pi extension (TypeScript, incl. BlueZ over D-Bus)
 ```
 
 ## Docs

@@ -99,7 +99,7 @@ export interface BridgeConfig {
    * from another pi process before asking in the terminal instead.
    *
    * Timed against what a claim costs, not against patience: release_link, a
-   * worker that may have to come back to life, and a connect the adapter will not
+   * link that may have to come back to life, and a connect the adapter will not
    * rush -- 5-6s measured, end to end. A budget under that does not fail fast, it
    * fails *often*: the tool call gives up mid-claim, the terminal gets the asking,
    * and the claim the human started carries on underneath anyway.
@@ -464,7 +464,7 @@ export class BuddyBridge {
   }
 
   /**
-   * Our own worker refused to reconnect because the claim board found a stamp newer
+   * Our own transport refused to reconnect because the claim board found a stamp newer
    * than ours: a human is working in another window, and BlueZ will let it in
    * whenever it likes. Stand down and say so.
    *
@@ -955,7 +955,7 @@ export class BuddyBridge {
         // had the link, and it settled it wrong often enough to trade the pet
         // between two windows nine times in a minute. Now the question goes to the
         // claim board, where the answer is a fact rather than a guess -- and the
-        // transport is closed either way, because a worker left running would
+        // transport is closed either way, because a link left held would
         // reconnect without asking anybody.
         if (this.chaseable()) this.armReclaim();
         else void this.transport.close().catch(() => undefined);
@@ -1029,9 +1029,9 @@ export class BuddyBridge {
    * what makes the first collision rare enough to ignore. Worst case: one flap, no
    * loop, and Enter anywhere ends it.
    *
-   * The transport is closed on the way in deliberately: the worker's own
-   * connection loop reconnects with no idea who might be holding the link, and
-   * this policy belongs to the bridge.
+   * The transport is closed on the way in deliberately: its own link loop
+   * reconnects with no idea who might be holding the link, and that decision belongs
+   * to the bridge.
    */
   private armReclaim(): void {
     void this.transport.close().catch(() => undefined);

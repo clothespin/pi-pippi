@@ -25,7 +25,7 @@ pi install ./bridges/pi     # then /buddy scan, /buddy connect <address>
 
 It filters on the NUS service UUID, saves the device, and reconnects on the
 next session. See [bridges/pi/README.md](bridges/pi/README.md) for the radio
-setup (Python + `bleak`).
+setup (BlueZ over D-Bus, spoken in `bridges/pi/bluez.ts`).
 
 For the upstream Claude desktop app (macOS and Windows):
 

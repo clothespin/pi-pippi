@@ -1,6 +1,6 @@
 /**
  * Loads the extension exactly as pi loads it and drives every event handler it
- * registers, against a null transport so no device and no worker process are
+ * registers, against a null transport so no device and no radio are
  * involved.
  *
  * This exists because of a run of bugs that no other test in this directory could

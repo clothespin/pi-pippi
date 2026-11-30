@@ -9,13 +9,15 @@
  *   node bridges/pi/dev-run.mjs --ble --target AA:BB:CC:DD:EE:FF --keep
  *
  * Useful environment variables (see README.md):
- *   PI_BUDDY_PYTHON      python interpreter with bleak installed
  *   PI_BUDDY_WIRE_LOG    append every device line (prefixed tx/rx) to a file
  *   PI_BUDDY_AUTO_ANSWER once|deny  simulator answers prompts by itself
+ *   PI_BUDDY_CLAIM_DIR   where the claim stamps live (tmpfs by default)
  */
 
+import { BluezTransport } from "./ble.ts";
 import { BuddyBridge, MemoryStateStore } from "./bridge.ts";
-import { WorkerTransport } from "./transport.ts";
+import { ClaimBoard } from "./claims.ts";
+import { SimTransport } from "./simulate.ts";
 
 const argv = process.argv.slice(2);
 const has = (flag) => argv.includes(flag);
@@ -47,27 +49,30 @@ const frame = (event, line) => console.log(`${event} ${JSON.stringify(line)}`);
 let expectedDecision = "timeout";
 if (mode === "simulate" && !has("--no-auto")) {
   process.env.PI_BUDDY_AUTO_ANSWER ??= "once";
-  process.env.PI_BUDDY_AUTO_DELAY ??= "0.2";
+  process.env.PI_BUDDY_AUTO_DELAY_MS ??= "200";
   expectedDecision = process.env.PI_BUDDY_AUTO_ANSWER;
 }
 
-const transport = new WorkerTransport({
-  mode,
-  python: valueOf("--python", undefined),
-  wireLogPath: valueOf("--wire", undefined),
-});
+// The board is the harness's, not the transport's: this is the file people run
+// when they want to watch two windows fight over one pet, and that only means
+// anything if the stamp written here is the one the link policy reads.
+const claimBoard = new ClaimBoard({ pid: Number(valueOf("--pid", process.pid)) });
+const transport =
+  mode === "ble"
+    ? new BluezTransport({ board: claimBoard, wireLogPath: valueOf("--wire", undefined) })
+    : new SimTransport({ wireLogPath: valueOf("--wire", undefined) });
 
 transport.subscribe((event) => {
-  if (event.type === "log") log(event.level, event.message);
-  else if (event.type === "state") console.log(`  [link] ${at()} ${JSON.stringify(event.state)}`);
+  // Transport log lines arrive through the bridge's onLog as well, and the bridge is
+  // the one that owns the wording -- printing them here too just doubles every line.
+  if (event.type === "state") console.log(`  [link] ${at()} ${JSON.stringify(event.state)}`);
 });
 
-console.log(`mode=${mode} python=${process.env.PI_BUDDY_PYTHON ?? "python3"}`);
+console.log(`mode=${mode} board=${claimBoard.dirPath}`);
 
 try {
   await transport.start();
-  const ready = await transport.workerReady;
-  check("worker started", ready || mode === "simulate", ready ? "" : "no ready handshake within 8s");
+  check("transport started", true);
 
   if (has("--scan")) {
     const results = await transport.scan(8000);
@@ -82,6 +87,7 @@ try {
     // subscribes after the connect never saw one to begin with.
     const bridge = new BuddyBridge(transport, new MemoryStateStore(), { onLog: log });
     await bridge.start({
+      claimBoard,
       owner: "Dev",
       device: target,
       // Fixed rather than derived from the cwd, so "[dev]" on the pet always
@@ -96,7 +102,7 @@ try {
     if (target) await bridge.connectTo(target);
     else {
       await transport.connect();
-      // The worker chose the device; the bridge has to be told which one, or it
+      // The transport chose the device; the bridge has to be told which one, or it
       // has no address to look for when the link drops.
       if (transport.state.address) bridge.config.device = transport.state.address;
     }
@@ -152,7 +158,7 @@ try {
         process.on("SIGTERM", stop);
       });
       // Only a signal gets here, and it should leave the way pi does: a goodbye
-      // snapshot and a closed worker, not an orphaned python holding the ACL.
+      // snapshot and a released link, not an orphan holding the ACL.
       await bridge.stop();
     } else {
       await new Promise((resolve) => setTimeout(resolve, 300));

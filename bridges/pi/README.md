@@ -9,31 +9,34 @@ It speaks the agent-neutral protocol in
 is the "pi" row in [BRIDGES.md](../../BRIDGES.md).
 
 ```
-pi session ──events──▶ bridge.ts ──NDJSON──▶ worker/buddy_ble.py ──BLE──▶ M5StickS3
-                          ▲   (in-process)        (child process)
-                          │                                  │
+pi session ──events──▶ bridge.ts ──NDJSON──▶ ble.ts ──BLE──▶ M5StickS3
+                          ▲  (in process)      │
+                          │                     └──D-Bus──▶ BlueZ
                      {"cmd":"permission", …} ◀────────────────┘
 ```
 
-## Why a Python child process
+## Why the radio speaks D-Bus
 
 pi runs in Node, and Node has no maintained cross-platform BLE stack that
-handles LE Secure Connections pairing + bonding. `bleak` does, on Linux,
-macOS and Windows. So the Node side owns session state, framing and policy,
-and delegates radio I/O to a short-lived Python worker that speaks one JSON
-object per line on stdin/stdout. If the worker dies, the bridge degrades to
-"disconnected" — it never takes a pi session down with it.
+handles LE Secure Connections pairing + bonding. On Linux the answer is BlueZ,
+which is a system service: every radio call is a D-Bus method call. So rather
+than keep a second language alive for the length of one method call, `bluez.ts`
+marshals the D-Bus wire format itself — no native modules, no venv, nothing to
+install — and `ble.ts` turns that into a link. If the bus misbehaves the bridge
+degrades to "disconnected"; it never takes a pi session down with it.
+
+`transport.ts` is the seam. `simulate.ts` is a buddy made of TypeScript that
+answers the same calls, which is what `--simulate` and the offline tests run
+against.
 
 ## Install
 
-Requirements: Node 20+ (pi itself), Python 3.10+, and BlueZ on Linux.
+Requirements: Node 20+ (pi itself) and, for a real buddy on Linux, BlueZ with
+D-Bus access. Nothing has to be installed for the radio — the desktop session is
+already talking to BlueZ.
 
 ```bash
-# 1. Python worker deps (BLE). The bridge looks for this venv by itself.
-python3 -m venv ~/.venvs/pi-buddy
-~/.venvs/pi-buddy/bin/pip install -r bridges/pi/worker/requirements.txt
-
-# 2. Register the extension (writes to ~/.pi/agent/settings.json)
+# Register the extension (writes to ~/.pi/agent/settings.json)
 pi install ./bridges/pi
 ```
 
@@ -42,9 +45,8 @@ pi has registered with `pi list`, and undo with `pi remove ./bridges/pi`.
 
 It loads in place rather than being copied, because `package.json` declares the
 entry point under `pi.extensions` — so editing these files and running `/reload`
-is the whole development loop. `PI_BUDDY_PYTHON` overrides the interpreter if
-the venv lives elsewhere; `PI_BUDDY_DISABLE=1` loads the extension but keeps it
-off. For a single throwaway trial without touching settings, use `-e`:
+is the whole development loop. `PI_BUDDY_DISABLE=1` loads the extension but keeps
+it off. For a single throwaway trial without touching settings, use `-e`:
 
 ```bash
 pi -e ./bridges/pi
@@ -269,7 +271,6 @@ Environment variables (all optional; every one is read at session start):
 | `PI_BUDDY_CLAIM_DIR` | `/tmp/pi-buddy-claims` | the claim board: who may take the buddy, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_BUDDY_STATE_DIR` if you relocate that |
 | `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
 | `PI_BUDDY_TAG` | working directory's name | shown beside an approval on the pet |
-| `PI_BUDDY_PYTHON` | `python3` | interpreter with `bleak` |
 | `PI_BUDDY_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
 | `PI_BUDDY_WIRE_LOG` | — | append every tx/rx line to a file |
 | `PI_BUDDY_STATE_DIR` | `$XDG_CACHE_HOME/pi-buddy` | where the device address, owner and daily token counter live |
@@ -298,14 +299,15 @@ was saved. The session tag is the one setting that deliberately does not persist
 
 ```bash
 cd bridges/pi
-node --test tests/                                   # 122 tests, no radio
-python3 -m unittest discover -s tests -p "test_*.py"  # 25 tests, worker framing
+node --test tests/                                   # 210 tests, no radio
 node dev-run.mjs --smoke                             # end-to-end against the simulator
 ```
 
-`tests/fake_worker.py` is a scripted device (acks, scans, connect failures)
-so the transport and the bridge are tested without a radio, and
-`dev-run.mjs` is the manual harness:
+`tests/simulate.test.ts` drives the scripted buddy (`simulate.ts`: acks, scans,
+connect failures, chunk accounting), and `tests/ble.test.ts` runs the real BlueZ
+code path against a fake D-Bus — including the tree recorded from a live adapter
+in `tests/fixtures/bluez_gatt_tree.json`, because a fake built from memory hides
+exactly the hardware-only bug class. `dev-run.mjs` is the manual harness:
 
 ```bash
 node dev-run.mjs                       # simulator: snapshots + a self-answered prompt
@@ -333,7 +335,7 @@ bunx tsc --noEmit --strict --target ES2022 --module nodenext \
 - **Turn events are off by default.** Current firmware ignores
   `{"evt":"turn"}`; the flag exists for a firmware that grows a use for it.
 - **Discovery is by service UUID, not name.** The firmware advertises
-  `Pi-XXXX`, but the worker never keys on that: it filters on the Nordic UART
+  `Pi-XXXX`, but the bridge never keys on that: it filters on the Nordic UART
   UUID and offers `--name-prefix` if you want to narrow a noisy scan.
 - **Pairing.** LE Secure Connections uses a passkey the device shows; type it
   in the OS pairing prompt. Bonding is recommended — the pet re-pairs on

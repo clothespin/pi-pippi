@@ -9,9 +9,13 @@
  *   index.ts      this file — pi events + /buddy command
  *   bridge.ts     session model, snapshot rendering, prompt gate, folder push
  *   approvals.ts  which tool calls deserve an interrupt
- *   transport.ts  child-process BLE worker client
+ *   transport.ts  what a link has to be able to do, and the null one
+ *   ble.ts        the real link: BlueZ over D-Bus
+ *   bluez.ts      the D-Bus wire format, with no libraries under it
+ *   simulate.ts   a buddy made of TypeScript, for tests and demos
+ *   claims.ts     which pi window may hold the pet
  *   state.ts      persisted device + daily token counter
- *   worker/       buddy_ble.py (bleak) — the only BLE code
+ *   usage.ts      the pet's provider-quota row, asked over pi's event bus
  *
  * Run:
  *   pi -e ./bridges/pi             # or list the dir in settings.json "extensions"
@@ -34,10 +38,9 @@
  *   PI_BUDDY_TAG=<label>               default: the working directory's name;
  *                                      shown on the device beside an approval
  *   PI_BUDDY_DEVICE=<address>          override the saved device
- *   PI_BUDDY_PYTHON=<path>             default: ~/.venvs/pi-buddy/bin/python
- *                                      if it exists, else python3
  *   PI_BUDDY_TURN_EVENTS=1             send {"evt":"turn"} (firmware ignores today)
  *   PI_BUDDY_WIRE_LOG=<path>           append every tx/rx line for debugging
+ *   PI_BUDDY_CLAIM_DIR=<dir>           default /tmp/pi-buddy-claims
  *   PI_BUDDY_STATE_DIR=<dir>           default $XDG_CACHE_HOME/pi-buddy
  */
 
@@ -47,10 +50,13 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { classifyToolCall, parsePolicy, previewInput } from "./approvals.ts";
+import { BluezTransport } from "./ble.ts";
 import { askWithDeadline, BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
+import { ClaimBoard } from "./claims.ts";
 import { MAX_PROMPT_TAG_BYTES, sanitizeTag, truncateBytes } from "./protocol.ts";
 import { FileStateStore, guessOwner, guessSessionTag } from "./state.ts";
-import { NullTransport, WorkerTransport, type BridgeTransport } from "./transport.ts";
+import { SimTransport } from "./simulate.ts";
+import { NullTransport, type BridgeTransport } from "./transport.ts";
 import { UsageService, usageReportSpec } from "./usage.ts";
 
 // The stand-in is announced once per distinct spec, not once per poll: the polls
@@ -77,11 +83,19 @@ function envInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-function makeTransport(): BridgeTransport {
+/**
+ * The link to the pet: BlueZ in this process, a scripted stand-in, or nothing.
+ *
+ * The claim board is made here rather than inside the transport because the bridge
+ * keeps one too and the two must agree: a stamp written on Enter and a stamp read
+ * before a reconnect are the same fact, and handing one object to both is what
+ * stops a session from competing with itself.
+ */
+function makeTransport(board: ClaimBoard): BridgeTransport {
   const mode = (process.env.PI_BUDDY_TRANSPORT ?? "ble").trim().toLowerCase();
   if (mode === "null" || mode === "none" || mode === "off") return new NullTransport();
-  if (mode === "simulate" || mode === "sim") return new WorkerTransport({ mode: "simulate" });
-  return new WorkerTransport({ mode: "ble" });
+  if (mode === "simulate" || mode === "sim") return new SimTransport();
+  return new BluezTransport({ board });
 }
 
 /** Map pi assistant content onto the Anthropic-style blocks REFERENCE.md expects. */
@@ -98,6 +112,9 @@ export function toAnthropicBlocks(content: ContentBlockLike[]): Array<Record<str
 
 export default function activate(pi: ExtensionAPI): void {
   const store = new FileStateStore();
+  // One board for the process: the bridge stamps it, the transport reads it, and
+  // they have to be looking at the same directory to mean the same thing.
+  const claimBoard = new ClaimBoard();
   let lastCtx: ExtensionContext | undefined;
   let lastError = "";
 
@@ -109,7 +126,7 @@ export default function activate(pi: ExtensionAPI): void {
     if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`buddy: ${message}`, "warning");
   };
 
-  const bridge = new BuddyBridge(makeTransport(), store, {
+  const bridge = new BuddyBridge(makeTransport(claimBoard), store, {
     onLog: bridgeLog,
     onStatus: () => renderStatus(lastCtx),
     // The pet's "ctx" gauge: how full this session's context window is. pi
@@ -199,6 +216,7 @@ export default function activate(pi: ExtensionAPI): void {
     }
     try {
       await bridge.start({
+        claimBoard,
         owner: guessOwner(),
         device: process.env.PI_BUDDY_DEVICE,
         approvals: parsePolicy(process.env.PI_BUDDY_APPROVALS),
@@ -208,7 +226,7 @@ export default function activate(pi: ExtensionAPI): void {
         tag: guessSessionTag(),
       });
     } catch (error) {
-      // A missing BLE stack or python must never break a pi session.
+      // A missing BLE stack, or no bus to ask, must never break a pi session.
       lastError = error instanceof Error ? error.message : String(error);
     }
     bridge.noteSession(String((event as { reason?: string }).reason ?? "startup"));
@@ -685,7 +703,7 @@ export default function activate(pi: ExtensionAPI): void {
     if (!chosen) return;
     setStatus(ctx, `buddy: connecting to ${chosen}…`);
     await bridge.connectTo(chosen);
-    // The worker reports the link asynchronously; give it a few seconds.
+    // The link comes up asynchronously; give it a few seconds.
     for (let attempt = 0; attempt < 20 && !bridge.connected; attempt++) await sleep(500);
     if (bridge.connected) {
       await bridge.pollStatus();

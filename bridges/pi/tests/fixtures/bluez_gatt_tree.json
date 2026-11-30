@@ -1,0 +1,140 @@
+{
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE": {
+  "org.bluez.Device1": {
+   "Address": "08:AA:F2:43:78:AE",
+   "AddressType": "public",
+   "Name": "Pi-99FE",
+   "Alias": "Pi-99FE",
+   "Paired": true,
+   "Bonded": true,
+   "Trusted": true,
+   "Blocked": false,
+   "LegacyPairing": false,
+   "CablePairing": false,
+   "Connected": false,
+   "UUIDs": [
+    "00001800-0000-1000-8000-00805f9b34fb",
+    "00001801-0000-1000-8000-00805f9b34fb",
+    "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+   ],
+   "Adapter": "/org/bluez/hci0",
+   "Connectable": true,
+   "ServicesResolved": false,
+   "AdvertisingFlags": "<buffer 1>"
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0028": {
+  "org.bluez.GattService1": {
+   "Handle": 40,
+   "UUID": "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+   "Device": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE",
+   "Primary": true,
+   "Includes": []
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0028/char002c": {
+  "org.bluez.GattCharacteristic1": {
+   "Handle": 44,
+   "UUID": "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+   "Service": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0028",
+   "Value": "",
+   "Flags": [
+    "write-without-response",
+    "write"
+   ],
+   "WriteAcquired": false
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0028/char0029": {
+  "org.bluez.GattCharacteristic1": {
+   "Handle": 41,
+   "UUID": "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
+   "Service": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0028",
+   "Value": "<buffer 79>",
+   "Notifying": false,
+   "Flags": [
+    "notify"
+   ],
+   "NotifyAcquired": false
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0028/char0029/desc002b": {
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014": {
+  "org.bluez.GattService1": {
+   "Handle": 20,
+   "UUID": "00001800-0000-1000-8000-00805f9b34fb",
+   "Device": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE",
+   "Primary": true,
+   "Includes": []
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014/char0019": {
+  "org.bluez.GattCharacteristic1": {
+   "Handle": 25,
+   "UUID": "00002aa6-0000-1000-8000-00805f9b34fb",
+   "Service": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014",
+   "Value": "",
+   "Flags": [
+    "read"
+   ]
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014/char0017": {
+  "org.bluez.GattCharacteristic1": {
+   "Handle": 23,
+   "UUID": "00002a01-0000-1000-8000-00805f9b34fb",
+   "Service": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014",
+   "Value": "",
+   "Flags": [
+    "read"
+   ]
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014/char0015": {
+  "org.bluez.GattCharacteristic1": {
+   "Handle": 21,
+   "UUID": "00002a00-0000-1000-8000-00805f9b34fb",
+   "Service": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0014",
+   "Value": "",
+   "Flags": [
+    "read"
+   ]
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0001": {
+  "org.bluez.GattService1": {
+   "Handle": 1,
+   "UUID": "00001801-0000-1000-8000-00805f9b34fb",
+   "Device": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE",
+   "Primary": true,
+   "Includes": []
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0001/char0002": {
+  "org.bluez.GattCharacteristic1": {
+   "Handle": 2,
+   "UUID": "00002a05-0000-1000-8000-00805f9b34fb",
+   "Service": "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0001",
+   "Value": "",
+   "Notifying": false,
+   "Flags": [
+    "indicate"
+   ]
+  },
+  "org.freedesktop.DBus.Properties": {}
+ },
+ "/org/bluez/hci0/dev_08_AA_F2_43_78_AE/service0001/char0002/desc0004": {
+  "org.freedesktop.DBus.Properties": {}
+ }
+}

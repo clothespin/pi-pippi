@@ -41,12 +41,12 @@ class HopTransport implements BridgeTransport {
    * The buddy is gone but BlueZ has not noticed: every write goes to a socket with
    * nothing behind it. `bluetoothctl power off`, a battery that died, a pet walked
    * out of the world -- the session still says attached, and the only evidence is
-   * that the write came back failing. Mirrors the worker, which reports the gap once
+   * that the write came back failing. Mirrors the transport, which reports the gap once
    * rather than once per frame.
    */
   deadLink = false;
   reportedGap = false;
-  /** How long the worker takes to notice. 0 reports in the same tick as the write. */
+  /** How long the transport takes to notice. 0 reports in the same tick as the write. */
   gapDelayMs = 0;
 
   private listeners = new Set<(event: TransportEvent) => void>();
@@ -103,7 +103,7 @@ class HopTransport implements BridgeTransport {
   }
 
   /**
-   * Deliver a frame the way the worker delivers one: the device answered something,
+   * Deliver a frame the way the radio delivers one: the device answered something,
    * so the bridge has to react to a decision it did not ask for. Prompt answers have
    * to be injectable, or the only thing a test can do with a question is let it time
    * out -- and "what happens when it is answered" is most of what there is to know.
@@ -499,7 +499,7 @@ class RadioTransport implements BridgeTransport {
   }
 
   /**
-   * A write that cannot land is reported as a lost link, exactly as the worker now
+   * A write that cannot land is reported as a lost link, exactly as the transport now
    * does. BlueZ hands the pet over without touching the incumbent's connection
    * object, so this is the only thing that ever tells a session it is holding
    * nothing -- and a session that never finds out keeps a green status light and
@@ -754,7 +754,7 @@ test("an approval takes the buddy from another session", async () => {
   assert.equal(outcome, "timeout");
 });
 test("a claim that never disturbed the link still ends the session that believed in it", async () => {
-  // The bug the board exists for, and the reason the worker now treats a write that
+  // The bug the board exists for, and the reason the transport treats a write that
   // cannot land as news. BlueZ hands the ACL to B without disturbing A's connection,
   // so nothing A is told by the radio says otherwise: A keeps a green status light,
   // keeps pushing snapshots at a device it is not attached to, and queues approval

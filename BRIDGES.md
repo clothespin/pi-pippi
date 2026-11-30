@@ -66,10 +66,12 @@ The path of least resistance:
 
 1. Read [REFERENCE.md](REFERENCE.md) end-to-end.
 2. Build the smallest thing that can emit a keepalive snapshot — on
-   macOS, `IOBluetooth` or `CoreBluetooth`; on Linux, `bluez` via
-   `bleak` or `dbus`; on Node, `@abandonware/noble`. A ~200-line
+   macOS, `IOBluetooth` or `CoreBluetooth`; on Linux, BlueZ over D-Bus or
+   via `bleak`; on Node, `@abandonware/noble`. A ~200-line
    prototype in Python with `bleak` is enough to prove the device
-   lights up.
+   lights up. (The shipped bridge skipped Python and marshals the D-Bus
+   calls itself — see `bridges/pi/bluez.ts` — but `bleak` is the faster way
+   to a first blink.)
 3. Hook it into your agent's event stream. Most coding agents either
    emit structured logs, expose a local websocket, or have an SDK with
    "on tool call", "on message", "on approval" callbacks. Map those
