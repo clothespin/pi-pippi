@@ -18,6 +18,15 @@ protocol (see ../../REFERENCE.md) on Nordic UART Service characteristics.
                      {"event":"scan_done","count":n}
                      {"event":"line","line":{...}}
                      {"event":"log","level":"info","msg":"..."}
+                     {"event":"claim_lost","holder":pid,"target":"AA:.."}
+
+Two workers on one machine: see claim_board.py. Each pi session touches a file
+named for its parent pid whenever a human types in it, and a worker about to
+reconnect checks that its own stamp is still the newest one on that board. It is
+the only mechanism that works, because a BlueZ link tells its holder nothing when
+another process takes the pet, and a session can otherwise sit there believing it
+is attached forever -- which is what an earlier design, and the code before it,
+both got wrong.
 
 Modes:
   --mode ble        real device via bleak (default)
@@ -44,6 +53,8 @@ import signal
 import sys
 import time
 from typing import Any, Optional
+
+from claim_board import Board  # sibling file: the worker runs as a script
 
 # BlueZ addresses are what `bluetoothctl disconnect` takes; anything else (a
 # device name) has to be resolved before it can be released.
@@ -189,6 +200,15 @@ class Worker:
         self.att_payload = DEFAULT_MTU - 3
         self.fake = FakeBuddy(args.auto_answer, args.auto_delay) if mode == "simulate" else None
         self.target: Optional[str] = args.target
+        # Who may hold the radio, decided by mtime in a shared directory. Read
+        # before a reconnection is attempted; stamped when a human asks for the link
+        # in this session, and never after a connection succeeds -- which would date
+        # this claim to when the radio finished rather than when the human asked, and
+        # is exactly how a claim would start outranking the keystroke that beat it.
+        self.board = Board(log)
+        # One report per gap, not one per dropped frame: the bridge acts on the first,
+        # and a keepalive would otherwise shout every ten seconds.
+        self.reported_write_gap = False
 
     # ------------------------------------------------------------- plumbing
 
@@ -204,6 +224,11 @@ class Worker:
                 target = targets[0]["address"]
                 log("info", f"auto-selected {targets[0].get('name') or target}")
             self.target = target
+            # A human asked for the link in THIS window, so this session is by
+            # definition the newest claim on the board -- and stamping here is what
+            # makes that true even for a front end that does not stamp on input, and
+            # what lets a second Enter take the buddy back after standing down.
+            self.board.touch()
             if op == "claim" and self.mode == "ble" and not (self.client and self.client.is_connected):
                 await self.release_link(str(target))
             await self.start_connection(str(target) if target else None)
@@ -405,6 +430,7 @@ class Worker:
                     self.client = client
                     mtu = await read_mtu(client)
                     self.att_payload = max(MIN_ATT_PAYLOAD, (mtu or DEFAULT_MTU) - 3)
+                    self.reported_write_gap = False
                     try:
                         await client.start_notify(NUS_TX_UUID, self.on_notify)
                     except Exception as error:  # noqa: BLE001
@@ -419,7 +445,6 @@ class Worker:
                             "secure": await link_secure(),
                         }
                     )
-                    self.att_payload = max(MIN_ATT_PAYLOAD, (mtu or DEFAULT_MTU) - 3)
                     while not self.closing and client.is_connected:
                         await asyncio.sleep(0.2)
             except asyncio.CancelledError:
@@ -433,7 +458,17 @@ class Worker:
             if self.closing:
                 break
             emit({"event": "state", "connected": False, "address": target})
+            # We held the link, so the drop was ours to lose -- but the board
+            # decides whether anyone gets to take it back. After a claim that landed
+            # in another window, waiting IS the policy; retrying is what makes a
+            # fight, because a reconnect attempt disconnects whoever currently holds
+            # the radio. Checked after the backoff, so a loss that arrives during the
+            # wait still stops the attempt after it.
             await asyncio.sleep(backoff)
+            if not self.board.check():
+                emit({"event": "claim_lost", "holder": self.board.beaten_by})
+                log("info", "not reconnecting: another session touched the buddy more recently")
+                break
             backoff = min(backoff * 2, 10.0)
 
     def on_notify(self, _handle: Any, data: bytearray) -> None:
@@ -456,7 +491,23 @@ class Worker:
     async def ble_write(self, payload: bytes) -> None:
         client = self.client
         if client is None:
-            log("warn", "write dropped: not connected")
+            # Say so, in the one channel the bridge reads. A worker whose ATT channel
+            # went away still answers `ping` and still accepts writes, so a bridge
+            # watching only for link events can push snapshots at a pet it is not
+            # attached to forever -- which is how a session ends up with a green
+            # status light and approval prompts nobody there will ever see. BlueZ never
+            # tells us the channel is gone; a write that could not land is the news.
+            if not self.reported_write_gap:
+                self.reported_write_gap = True
+                log("warn", "write dropped: not connected")
+                emit(
+                    {
+                        "event": "state",
+                        "connected": False,
+                        "address": self.target,
+                        "error": "write dropped: not connected",
+                    }
+                )
             return
         payload = payload + b"\n"
         chunk = self.att_payload
@@ -478,6 +529,10 @@ class Worker:
 
     async def teardown(self) -> None:
         self.closing = True
+        # Deliberately no `board.retire()` here. The stamp means "a human asked for
+        # the buddy in this session", which outlives a worker: this session may be
+        # reconnecting in a second, and a worker that deleted its own way back in on
+        # teardown would leave the bridge standing down over a pet nobody holds.
         if self.connection_task and not self.connection_task.done():
             self.connection_task.cancel()
             try:

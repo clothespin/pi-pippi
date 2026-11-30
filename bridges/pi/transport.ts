@@ -53,6 +53,17 @@ export type TransportEvent =
   | { type: "state"; state: TransportState }
   | { type: "line"; line: Record<string, unknown> }
   | { type: "scan"; results: ScanResult[] }
+  | {
+      /**
+       * Our worker looked at the shared claim board before reconnecting and found a
+       * stamp newer than ours: a human asked for the buddy in another window, and
+       * waiting there is the policy now. There is no other way to learn this -- the
+       * link under us is the adapter's, not ours, and never had to drop.
+       */
+      type: "claim_lost";
+      holder: number | undefined;
+      target?: string;
+    }
   | { type: "log"; level: "info" | "warn" | "error"; message: string };
 
 export interface BridgeTransport {
@@ -68,6 +79,12 @@ export interface BridgeTransport {
    * unadvertising and therefore undiscoverable, and no amount of retrying from
    * here will reach it. The holder has to be told to let go, and it will not do
    * so on its own, because the bridge only ever connects on human input.
+   *
+   * Winning is then published, and that is the half this interface cannot do on
+   * its own: `release_link` makes the old holder's *link* drop, which its worker
+   * reports, but a holder whose link never dropped -- because BlueZ let the second
+   * client in without ever disturbing the first -- hears nothing at all, and stays
+   * attached to a pet it does not have. See claims.ts and `claim_lost`.
    */
   claim(target?: string): Promise<void>;
   scan(timeoutMs?: number): Promise<ScanResult[]>;
@@ -315,6 +332,13 @@ export class WorkerTransport extends ListenerBase implements BridgeTransport {
         this.scanResolve?.(this.pendingScan ?? []);
         this.scanResolve = undefined;
         this.pendingScan = undefined;
+        break;
+      case "claim_lost":
+        this.emit({
+          type: "claim_lost",
+          holder: typeof message.holder === "number" ? message.holder : undefined,
+          target: typeof message.target === "string" ? message.target : undefined,
+        });
         break;
       case "log":
         this.emit({

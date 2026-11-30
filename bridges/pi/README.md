@@ -150,43 +150,59 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   link first (`worker/buddy_ble.py:release_link`). Exclusivity is physical, which
   is why no lock is needed: at most one process can hold the ACL, so whoever
   connected last is the owner.
-* **A drop nobody asked for is chased back -- once per keystroke.** A reset, a
-  flash, a battery swapped, a walk out of range: the link dies and no human decided
-  anything, so waiting for Enter asks you to fix something you did not do. The
-  bridge takes the buddy back by itself: first try 12s after the drop, then
-  doubling to a 20s cap, for 2 minutes (`PI_BUDDY_RECLAIM`; `0` never chases), and
-  the status line reads `reconnecting…` while it runs. Measured on hardware: forced
-  drop, link back in 11s, nobody touched anything. What funds a chase is the last
-  time the human asked for the buddy in this window -- not the fact that the window
-  had it -- and a chase is spent, not refreshed, by succeeding. That is the rule the
-  next bullet is the reason for.
-* **One chase per decision, because a fight between two chasers is invisible to
-  both of them.** Each attempt scans first, on the reasoning that a buddy another
-  window holds has stopped advertising. That is true of a window that *has* it and
-  blind to one that is *taking* it: a claim is `release_link` and then connect, and
-  the connect measured 4-6s here (11s counting the worker restart). For those seconds
-  the buddy is advertising and free, and the other window's scan lands in them. Both
-  read "free", both claim, every claim drops the other's link, and every drop re-arms
-  a chase. Measured between two windows on one machine: nine hand-overs in 56s --
-  held 3s, stolen, repeat -- each side cheerfully logging `buddy back after 11s`,
-  neither able to tell that it is the one being stolen from. It does not take two
-  operators: one window holding, one that merely had it earlier, and a reboot. A scan
-  answers "is anyone holding this", never "is anyone about to", so no delay is safe
-  to guess and a longer first wait only moves the collision. Hence: taking the pet
-  back earns no right to take it back again. Losing a link within `reclaimFightMs`
-  (30s) of having reclaimed it, with nothing typed since, is called a fight, and a
-  fight is not chased -- it logs `buddy taken by another window; press Enter here to
-  settle it`, which is true, actionable, and ends the loop on the second exchange
-  instead of the ninth. A loss after that window is an accident again and is chased:
-  a buddy that reboots every five minutes stays attached, a buddy two windows are
-  pulling does not flap. The 12s grace is what makes even the one flap rare: by then
-  the other window's claim has landed and the buddy has gone invisible. One human is
-  assumed, and it is the whole argument -- two people typing at once is a race no
-  amount of scanning can arbitrate, and it is not worth arbitrating.
-* **An approval seizes the pet.** A tool call blocked on an answer is worth
-  interrupting another window for, so it claims too. If the claim fails, the
-  failure cools off for 15s — otherwise a background session working through a
-  list of gated commands would stall on every one and keep yanking the link.
+* **A drop nobody asked for is chased back.** A reset, a flash, a battery swapped, a
+  walk out of range: the link dies and no human decided anything, so waiting for Enter
+  asks you to fix something you did not do. The bridge takes the buddy back by itself:
+  first try 12s after the drop, then doubling to a 20s cap, for 2 minutes
+  (`PI_BUDDY_RECLAIM`; `0` never chases), and the status line reads `reconnecting…`
+  while it runs. Measured on hardware: forced drop, link back in 11s, nobody touched
+  anything. A chase is not free, though -- it may only spend what the human last gave
+  it, which is the next bullet.
+* **Who may claim the buddy is a directory, not a guess.** The board is
+  `$PI_BUDDY_CLAIM_DIR` (`/tmp/pi-buddy-claims` by default) holding one empty file per
+  session pid:
+
+  ```bash
+  touch $BOARD/$PPID   # on human input, unconditionally
+  # before claiming:   am I the newest stamp in there?
+  ```
+
+  A session that was never typed into has no stamp, so it is last in line and cannot
+  take the pet off the window you are in -- opening a second pi costs nothing. Typing
+  in a window is the entire remedy for anything the board decides, in every window.
+  Stamps are the state, so nothing is handed back, no lease expires, and a crash needs
+  no cleanup: a dead process cannot touch its file again, and a stamp older than five
+  minutes stops counting even if its pid got recycled.
+* **Why a directory, when the radio is right there.** Because a scan answers "is
+  anyone holding this" and never "is anyone about to", and the two windows that both
+  read "free" both claim -- each claim dropping the other's link, each drop re-arming
+  the other's chase. Measured between two windows on one machine: nine hand-overs in
+  56s, held 3s, stolen, repeat, both sides logging `buddy back after 11s` and neither
+  able to see that it is the one being stolen from. A claim is `release_link` and then
+  connect, 4-6s here, and it is exactly those seconds the other window looks in. No
+  delay is safe to guess, and a longer first wait only moves the collision. The board
+  is the question the radio cannot answer, asked somewhere it can be answered.
+  Checking it before claiming is what turns nine exchanges into one: the window the
+  human left stands down, logs which pid beat it, and stops.
+* **An approval outranks the board, and masks it.** A tool call blocked on an answer is
+  worth interrupting another window for, so it stamps the board and claims -- and then
+  writes `$BOARD/APPROVAL`, which is not a stamp. A stamp says who the human left last;
+  the mask says a question is on the screen, and while one is, claims stop everywhere:
+  other windows queue rather than seize the pet away from a dialog they cannot see. It
+  is written once and never refreshed, because its mtime is when the question started
+  and every party decides whether that question still exists by the same subtraction:
+
+  ```bash
+  [ $(($(date +%s) - $(stat -c %Y "$BOARD/APPROVAL"))) -gt $PI_BUDDY_APPROVAL_TIMEOUT ]
+  ```
+
+  One constant, no negotiation, nothing to hand back: a session that died mid-question
+  stops being a question by arithmetic and the buddy comes back around by itself. The
+  terminal dialog this session falls back to is bounded by that same constant -- it used
+  to have no deadline at all, which is how an AFK human ended up with an approval
+  arriving an hour later on a tool call pi had long since given up on. If the claim
+  fails the failure cools off for 15s, because a background session working through a
+  list of gated commands would otherwise stall on every one and keep yanking the link.
 * **A running session can go dark, on purpose.** Once you type elsewhere, the
   other session's animations stop arriving; its tool calls still work, and so do
   its approvals (they seize). "Latest activity wins" was the alternative, and it
@@ -225,7 +241,8 @@ Environment variables (all optional; every one is read at session start):
 | `PI_BUDDY_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` |
 | `PI_BUDDY_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
 | `PI_BUDDY_ON_TIMEOUT` | `block` | `block` \| `allow` |
-| `PI_BUDDY_RECLAIM` | `120` | seconds to chase a buddy that dropped by itself; `0` never chases. One chase per press of Enter either way |
+| `PI_BUDDY_RECLAIM` | `120` | seconds to chase a buddy that dropped by itself; `0` never chases |
+| `PI_BUDDY_CLAIM_DIR` | `/tmp/pi-buddy-claims` | the claim board: who may take the buddy, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_BUDDY_STATE_DIR` if you relocate that |
 | `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
 | `PI_BUDDY_TAG` | working directory's name | shown beside an approval on the pet |
 | `PI_BUDDY_PYTHON` | `python3` | interpreter with `bleak` |

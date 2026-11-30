@@ -14,9 +14,13 @@
  */
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdtempSync, statSync, unlinkSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
 
 import { BuddyBridge, MemoryStateStore } from "../bridge.ts";
+import { ClaimBoard } from "../claims.ts";
 import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
 
 class HopTransport implements BridgeTransport {
@@ -75,6 +79,16 @@ class HopTransport implements BridgeTransport {
     return () => this.listeners.delete(listener);
   }
 
+  /**
+   * Deliver a frame the way the worker delivers one: the device answered something,
+   * so the bridge has to react to a decision it did not ask for. Prompt answers have
+   * to be injectable, or the only thing a test can do with a question is let it time
+   * out -- and "what happens when it is answered" is most of what there is to know.
+   */
+  inbound(line: Record<string, unknown>): void {
+    for (const listener of [...this.listeners]) listener({ type: "line", line });
+  }
+
   setState(state: TransportState): void {
     this.state = state;
     for (const listener of [...this.listeners]) listener({ type: "state", state });
@@ -105,6 +119,48 @@ function makeBridge(transport: HopTransport, config: Record<string, unknown> = {
 
 const settle = (ms = 5) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * A claim board of our own for the whole run, so that "another window" in a test
+ * cannot stamp the real one -- which would have a test suite telling a live session
+ * on this machine to stand down from its own buddy.
+ */
+const BOARD_DIR = mkdtempSync(join(tmpdir(), "hop-claims-"));
+
+// One board, one mask: the file that says "a question is on the screen" is named for
+// the board, not for the session, exactly as it has to be between real windows. In a
+// test file where every window shares a directory that means a test which ends with a
+// question open masks every test after it -- and the test after it fails somewhere far
+// away, with a claim that never happens and no clue pointing back here.
+afterEach(() => {
+  try {
+    unlinkSync(join(BOARD_DIR, "APPROVAL"));
+  } catch {
+    // Nothing was asking. That is the normal case.
+  }
+});
+let nextPid = 1_000;
+
+/**
+ * A board identity for one simulated window. The pids are invented, so liveness has
+ * to be too: a stamp from a process that does not exist is debris by design -- that
+ * is what stops a window killed instead of quit from freezing everyone else out --
+ * and a test whose fake pids all looked dead would be testing nobody competes.
+ */
+function window(): ClaimBoard {
+  return new ClaimBoard({ dir: BOARD_DIR, pid: ++nextPid, isAlive: () => true });
+}
+
+/**
+ * Age a window's stamp deliberately. The protocol is an ordering, and a test that
+ * slept a real second per assertion to get one would be slow and still guessy
+ * against a one-second clock.
+ */
+function typedAgo(board: ClaimBoard, seconds: number): void {
+  board.touch();
+  const at = Date.now() / 1000 - seconds;
+  utimesSync(board.pathFor(), at, at);
+}
+
 test("starting a session does not take the buddy", async () => {
   const transport = new HopTransport();
   await makeBridge(transport);
@@ -118,7 +174,7 @@ test("starting a session does not take the buddy", async () => {
 test("Enter in this session attaches the buddy", async () => {
   const transport = new HopTransport();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, claimBudgetMs: 50 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, claimBudgetMs: 50 });
   assert.equal(bridge.connected, false);
 
   bridge.noteUserInput();
@@ -130,7 +186,7 @@ test("Enter in this session attaches the buddy", async () => {
 test("a session already holding the buddy does not re-claim it", async () => {
   const transport = new HopTransport();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE });
+  await bridge.start({ claimBoard: window(), device: DEVICE });
   bridge.noteUserInput();
   await settle();
   for (let i = 0; i < 5; i++) bridge.noteUserInput();
@@ -145,7 +201,7 @@ test("a buddy that drops by itself is taken back without the human", async () =>
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
-  await bridge.start({ device: DEVICE, ...CHASE });
+  await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE });
   bridge.noteUserInput();
   await settle();
   assert.equal(bridge.connected, true);
@@ -169,7 +225,7 @@ test("a buddy another window is holding is left alone", async () => {
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
-  await bridge.start({ device: DEVICE, ...CHASE, reclaimMs: 120 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE, reclaimMs: 120 });
   bridge.noteUserInput();
   await settle();
   assert.equal(bridge.connected, true);
@@ -191,7 +247,7 @@ test("a buddy another window is holding is left alone", async () => {
 test("Enter during a chase is claimed at once, not queued behind a scan", async () => {
   const transport = new HopTransport();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, ...CHASE, reclaimFirstMs: 10_000 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE, reclaimFirstMs: 10_000 });
   bridge.noteUserInput();
   await settle();
   transport.setState({ connected: false });
@@ -207,7 +263,7 @@ test("a chase ends when the human says leave it alone", async () => {
   const transport = new HopTransport();
   transport.advertising = false;
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, ...CHASE, reclaimMs: 60_000 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE, reclaimMs: 60_000 });
   bridge.noteUserInput();
   await settle();
   transport.setState({ connected: false });
@@ -230,7 +286,7 @@ test("a chase ends when the human says leave it alone", async () => {
 test("reclaim off is the shipped policy: the radio is let go and Enter is the way back", async () => {
   const transport = new HopTransport();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, reclaimMs: 0 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, reclaimMs: 0 });
   bridge.noteUserInput();
   await settle();
   assert.equal(bridge.connected, true);
@@ -252,7 +308,7 @@ test("a session the human never typed in does not chase", async () => {
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
   // A background session reaches the device through an approval, never through a
   // keystroke. When the human's Enter takes the pet, that session must let go.
-  await bridge.start({ device: DEVICE, ...CHASE });
+  await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE });
   await transport.connect();
   await settle();
   assert.equal(bridge.connected, true);
@@ -264,62 +320,48 @@ test("a session the human never typed in does not chase", async () => {
   await bridge.stop();
 });
 
-test("a link taken back by force and lost a moment later is a fight, not an accident", async () => {
+
+/**
+ * The board, as the bridge uses it: a drop is an accident only while nobody else
+ * was asked for the buddy more recently. There is no second bridge in this test,
+ * because the protocol reads a directory and not a connection -- one stamp from
+ * another pid is as good as another process, and a great deal less racy.
+ */
+test("a drop is not chased when another window was typed in since", async () => {
   const transport = new HopTransport();
   const logs: string[] = [];
+  const here = window();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
-  await bridge.start({ device: DEVICE, ...CHASE, reclaimFightMs: 30_000 });
-  bridge.noteUserInput();
+  await bridge.start({ claimBoard: here, device: DEVICE, ...CHASE, reclaimFirstMs: 10 });
+  typedAgo(here, 30);
+  await transport.connect();
   await settle();
+  assert.equal(bridge.connected, true);
 
-  // The buddy falls over: chase, and it comes back on its own.
-  transport.setState({ connected: false });
-  await settle(30);
-  assert.equal(transport.claims, 2, "the first drop is chased");
-  assert.equal(bridge.fought, false, "an accident is not a lost fight");
+  const other = window();
+  other.touch();
 
-  // A moment later the link is gone again, and nothing was typed. Nobody resets a
-  // buddy twice in a row: another window claimed it, and its claim was the drop.
   transport.setState({ connected: false });
   await settle(60);
-  assert.equal(bridge.reclaiming, false, "a fight is not chased");
-  assert.equal(transport.claims, 2, `expected no second claim, claims=${transport.claims}`);
-  assert.match(logs.join("\n"), /another window; press Enter/);
-  // The status line is the only channel that reaches a human in a real session
-  // (bridgeLog swallows everything below "error"), so the bridge has to carry this.
-  assert.equal(bridge.fought, true, "the window that stopped has to say why");
+  assert.equal(transport.claims, 0, `the chase was refused, claims=${transport.claims}`);
+  assert.equal(bridge.reclaiming, false, "a refused chase is over, not waiting");
+  assert.equal(bridge.fought, true, "the status line is the only thing a human can read");
+  assert.match(logs.join("\n"), /another window \(pid \d+\)/);
 
-  // The human ends it, and their decision is also what makes chasing possible again.
+  // Typing here is the whole of the remedy, and it is the same remedy in every
+  // window: the newest touch is the authority, and it is a file.
   bridge.noteUserInput();
   await settle();
-  assert.equal(transport.claims, 3, "Enter settles it");
-  assert.equal(bridge.fought, false, "Enter is the answer to that status line");
+  assert.equal(transport.claims, 1, "Enter claims it");
+  assert.equal(bridge.fought, false, "and says so");
   transport.setState({ connected: false });
-  await settle(30);
-  assert.equal(transport.claims, 4, "and the next accident is an accident again");
+  await settle(60);
+  assert.equal(transport.claims, 2, "the next accident is an accident again");
   await bridge.stop();
 });
 
-test("an accident long after a fight is an accident", async () => {
-  const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, ...CHASE, reclaimFightMs: 25 });
-  bridge.noteUserInput();
-  await settle();
-
-  transport.setState({ connected: false });
-  await settle(30);
-  assert.equal(transport.claims, 2);
-  // Enough time has gone by that a second loss cannot be the other window any
-  // more: this one the buddy really did fall over, and it gets chased.
-  await settle(40);
-  transport.setState({ connected: false });
-  await settle(30);
-  assert.equal(transport.claims, 3, "a drop after the fight window is chased again");
-  await bridge.stop();
-});
 
 /**
  * One radio, shared by two bridges, so that claiming can be modelled as what it
@@ -333,6 +375,15 @@ class FakeRadio {
   claimLandsMs = 0;
   claims = 0;
   handovers = 0;
+  /**
+   * True when a claim takes the ACL without telling whoever holds it. Nothing
+   * else in this file can express that, and it is the case a real adapter
+   * produces: BlueZ gives the pet to the second client and says nothing at all to
+   * the first, whose connection object goes on saying `connected`. Every thing
+   * that session believes about the buddy is then stale in the one direction that
+   * matters -- it believes too much -- and only the shared claim record knows.
+   */
+  stealsSilently = false;
 
   private holder?: RadioTransport;
 
@@ -350,6 +401,14 @@ class FakeRadio {
   private release(claimant: RadioTransport): void {
     const incumbent = this.holder;
     if (!incumbent || incumbent === claimant) return;
+    if (this.stealsSilently) {
+      // The one in a thousand percent of cases that is not an accident: the
+      // incumbent keeps its connection and every belief that goes with it, so a
+      // hand-over has to be announced by the record, not by the link.
+      this.holder = undefined;
+      this.handovers++;
+      return;
+    }
     this.holder = undefined;
     this.handovers++;
     incumbent.report({ connected: false });
@@ -392,6 +451,8 @@ class RadioTransport implements BridgeTransport {
   readonly kind = "hop";
   state: TransportState = { connected: false };
   claims = 0;
+  closes = 0;
+  writes = 0;
 
   private listeners = new Set<(event: TransportEvent) => void>();
 
@@ -413,8 +474,22 @@ class RadioTransport implements BridgeTransport {
   async scan(): Promise<ScanResult[]> {
     return this.radio.scan();
   }
-  write(): void {}
+
+  /**
+   * A write that cannot land is reported as a lost link, exactly as the worker now
+   * does. BlueZ hands the pet over without touching the incumbent's connection
+   * object, so this is the only thing that ever tells a session it is holding
+   * nothing -- and a session that never finds out keeps a green status light and
+   * queues approval prompts on a device that stopped listening.
+   */
+  write(): void {
+    this.writes++;
+    if (!this.isHolder() && this.state.connected) {
+      this.report({ connected: false, error: "write failed: not connected" });
+    }
+  }
   async close(): Promise<void> {
+    this.closes++;
     this.radio.releaseBy(this);
     this.report({ connected: false });
   }
@@ -434,17 +509,25 @@ class RadioTransport implements BridgeTransport {
 }
 
 /** A second session on the same radio, with the transport kept for assertions. */
-async function onRadio(radio: FakeRadio, config: Record<string, unknown> = {}) {
+async function onRadio(
+  radio: FakeRadio,
+  config: Record<string, unknown> = {},
+  board = window(),
+) {
   const transport = radio.attach();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({
+  const logs: string[] = [];
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+    onLog: (_level, message) => logs.push(message),
+  });
+  await bridge.start({ claimBoard: window(), 
     device: DEVICE,
     approvalTimeoutMs: 50,
     claimBudgetMs: 50,
     minSnapshotGapMs: 0,
+    claimBoard: board,
     ...config,
   });
-  return { bridge, transport };
+  return { bridge, transport, logs, board };
 }
 
 test("a claim that lands before the other window looks is not disturbed", async () => {
@@ -472,43 +555,119 @@ test("a claim that lands before the other window looks is not disturbed", async 
   await b.bridge.stop();
 });
 
-test("a window that took the buddy back itself does not take it back again", async () => {
-  // The shape of the livelock, played out between two sessions on one radio: the
-  // claim is slower than the other window's first look, so what its scan finds is a
-  // buddy that is merely mid-claim -- and taking it is the drop that arms the other
-  // one. The scan cannot break that, because it cannot see a claim coming. What
-  // breaks it is that a chase is paid for out of the human's decision, so the window
-  // that already took the pet by itself once lets the human's newest Enter stand.
+
+test("a chase cannot overtake a touch, and does not try to", async () => {
+  // The livelock in slow motion. B's Enter claims the pet; that claim is the drop
+  // that arms A's chase; and A first looks while B is still connecting, so the scan
+  // reports a free buddy and taking it is the drop that arms B. No amount of scanning
+  // fixes that, because the scan is asked a question the radio cannot answer yet.
+  // The board can: B touched after A, so A is refused before it claims, and the
+  // human's Enter is left where they put it.
   const radio = new FakeRadio();
   radio.claimLandsMs = 60;
-  const fight = { ...CHASE, reclaimFirstMs: 30, reclaimMs: 300, reclaimFightMs: 30_000 };
-  const a = await onRadio(radio, fight);
+  const chase = { ...CHASE, reclaimFirstMs: 30, reclaimMs: 300 };
+  const a = await onRadio(radio, chase);
   a.bridge.noteUserInput();
   await settle(70);
+  typedAgo(a.board, 30); // ...but the human has not asked this window in half a minute
   assert.equal(a.transport.holding, true);
 
-  // An accident, chased and won: A now holds the buddy on its own initiative.
-  radio.drop();
-  await settle(120);
-  assert.equal(a.transport.claims, 2, "the accident was chased");
-  assert.equal(a.transport.holding, true);
-
-  // The human types in B, and B's claim drops A while B is still connecting.
-  const b = await onRadio(radio, fight);
-  b.bridge.noteUserInput();
+  const b = await onRadio(radio, chase);
+  b.bridge.noteUserInput(); // the newest touch, and a claim that lands 60ms from now
   await settle(160);
-  assert.equal(b.bridge.connected, true, "the newest Enter keeps the pet");
-  assert.equal(a.transport.claims, 2, `a won chase buys no more chases, claims=${a.transport.claims}`);
+  assert.equal(b.bridge.connected, true, "the newest touch keeps the pet");
+  assert.equal(a.transport.claims, 1, `A was refused, claims=${a.transport.claims}`);
+  assert.equal(a.bridge.fought, true, "and A says why on its status line");
   assert.equal(radio.handovers, 1, "one hand-over, the human's");
   await a.bridge.stop();
   await b.bridge.stop();
+});
+
+test("a question on the screen outranks a keystroke somewhere else", async () => {
+  // The mask, from the outside. A prompt can sit open for the whole approval timeout,
+  // and a window typed into during that minute is not a decision to take the question
+  // off the screen: the asking session has a tool call parked on an answer, the other
+  // one has a keystroke. So the question wins the ordering while it exists, and stops
+  // winning the moment it does not -- which is the part worth testing, because a mask
+  // nobody puts down is how a crashed question grounds the buddy forever.
+  const transport = new HopTransport();
+  const here = window();
+  const logs: string[] = [];
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+    onLog: (_level, message) => logs.push(message),
+  });
+  await bridge.start({
+    claimBoard: here,
+    device: DEVICE,
+    approvals: "all",
+    approvalTimeoutMs: 5_000,
+    claimBudgetMs: 50,
+    minSnapshotGapMs: 0,
+  });
+  bridge.noteUserInput();
+  await settle();
+  assert.equal(bridge.connected, true);
+
+  const asking = bridge.requestApproval({
+    id: "p1",
+    tool: "bash",
+    hint: "rm -rf /tmp/x",
+    localPrompt: async () => null,
+  });
+  await settle();
+  assert.ok(
+    transport.snapshots().some((frame) => frame.prompt?.tool === "bash"),
+    "the question went to the pet",
+  );
+  assert.equal(here.maskHeld() !== undefined, true, "and says so on the board");
+
+  // A window typed into while the question is up: recency says take the pet, the mask
+  // says the pet is showing somebody's question.
+  const other = window();
+  other.touch();
+  assert.equal(other.check().allowed, false, "a keystroke does not outmask a question");
+
+  // Answer it, and the board is about keystrokes again.
+  transport.inbound({ cmd: "permission", id: "p1", decision: "once" });
+  assert.equal(await asking, "once");
+  await settle();
+  assert.equal(here.maskHeld(), undefined, "answering puts the mask down");
+  assert.equal(other.check().allowed, true, "so the newest touch is the newest touch again");
+
+  // And a claim interrupted by a human who changed their mind must not leave one up:
+  // the mask has to go with the question, or the buddy is out of circulation.
+  const gone = new HopTransport();
+  gone.hangClaims = true; // the radio never answers: the claim can only time out
+  const goneBoard = window();
+  const goneBridge = new BuddyBridge(gone, new MemoryStateStore(), {});
+  await goneBridge.start({
+    claimBoard: goneBoard,
+    device: DEVICE,
+    approvals: "all",
+    approvalTimeoutMs: 5_000,
+    claimPreDelayMs: 0,
+    claimBudgetMs: 20,
+  });
+  const goneAt = Date.now();
+  assert.equal(
+    await goneBridge.requestApproval({ tool: "bash", hint: "rm -rf /tmp/x" }),
+    "unavailable",
+    "a claim that cannot land has to say so, not park the tool until the timeout",
+  );
+  assert.ok(
+    Date.now() - goneAt < 1_000,
+    `the ask took ${Date.now() - goneAt}ms; the buddy side gives up long before that`,
+  );
+  assert.equal(goneBoard.maskHeld(), undefined, "a dead claim does not keep its mask");
+  await bridge.stop();
+  await goneBridge.stop();
 });
 
 test("an approval takes the buddy from another session", async () => {
   const transport = new HopTransport();
   transport.heldByOther = true;
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, approvalTimeoutMs: 50, claimBudgetMs: 50, minSnapshotGapMs: 0 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, approvalTimeoutMs: 50, claimBudgetMs: 50, minSnapshotGapMs: 0 });
   assert.equal(bridge.connected, false);
 
   // Nobody has typed here, but a tool is blocked waiting for an answer, and the
@@ -522,13 +681,86 @@ test("an approval takes the buddy from another session", async () => {
   assert.ok(withPrompt.length >= 1, "the prompt must reach the device");
   assert.equal(outcome, "timeout");
 });
+test("a claim that never disturbed the link still ends the session that believed in it", async () => {
+  // The bug the board exists for, and the reason the worker now treats a write that
+  // cannot land as news. BlueZ hands the ACL to B without disturbing A's connection,
+  // so nothing A is told by the radio says otherwise: A keeps a green status light,
+  // keeps pushing snapshots at a device it is not attached to, and queues approval
+  // prompts nobody in that room will ever answer. The next write is the only report
+  // that ever arrives, and the board is what turns it into "wait for the human"
+  // instead of "claim it back and see what happens".
+  const radio = new FakeRadio();
+  radio.stealsSilently = true;
+  radio.claimLandsMs = 10;
+  const a = await onRadio(radio, { ...CHASE, reclaimFirstMs: 20, reclaimMs: 200 });
+  a.bridge.noteUserInput();
+  await settle(30);
+  typedAgo(a.board, 30);
+  assert.equal(a.bridge.connected, true);
+  assert.equal(a.transport.closes, 0);
+
+  const b = await onRadio(radio, { ...CHASE, reclaimFirstMs: 20, reclaimMs: 200 });
+  b.bridge.noteUserInput();
+  await settle(60);
+  assert.equal(b.bridge.connected, true, "the newest touch has the pet");
+  assert.equal(a.bridge.connected, true, "and A has not been told anything by the radio");
+
+  // A finds out the way the device tells anyone: it writes, and the write fails.
+  a.bridge.setTag("still driving");
+  await settle(60);
+  assert.equal(a.transport.writes > 0, true, "A has to attempt a write to learn");
+  assert.equal(a.bridge.fought, true, "the board is the only thing that could tell A");
+  assert.equal(a.bridge.reclaiming, false, "losing to a human is not an accident to chase");
+  assert.equal(a.transport.claims, 1, `A must not claim again, claims=${a.transport.claims}`);
+  assert.equal(a.transport.closes, 1, "it closes the link it no longer owns");
+  assert.ok(
+    a.logs.some((line) => /another window/.test(line)),
+    `A has to say what happened: ${JSON.stringify(a.logs)}`,
+  );
+
+  // And one keystroke moves it back, because the board reports the newest decision
+  // rather than settling disputes: B now stands down for A.
+  a.bridge.noteUserInput();
+  await settle(60);
+  assert.equal(a.transport.claims, 2, "Enter here claims it back");
+  assert.equal(a.bridge.fought, false);
+  assert.equal(radio.handovers, 2, "the second hand-over is the human's too");
+  await a.bridge.stop();
+  await b.bridge.stop();
+});
+
+test("a window the board refused stays refused", async () => {
+  // Being told to stand down has to outlast the moment it was said. A radio flap
+  // after a refusal is not new evidence: the same rival is still the one the human
+  // asked most recently, so the refused window must not read the next drop as an
+  // accident and go back for the pet.
+  const radio = new FakeRadio();
+  radio.claimLandsMs = 10;
+  const a = await onRadio(radio, { ...CHASE, reclaimFirstMs: 20, reclaimMs: 300 });
+  a.bridge.noteUserInput();
+  await settle(30);
+  typedAgo(a.board, 30);
+  const b = await onRadio(radio, { ...CHASE, reclaimFirstMs: 20, reclaimMs: 300 });
+  b.bridge.noteUserInput();
+  await settle(60);
+  assert.equal(b.bridge.connected, true, "B has the pet");
+  assert.equal(a.transport.claims, 1, `A was refused, claims=${a.transport.claims}`);
+
+  // The buddy drops for a reason that has nothing to do with either window.
+  radio.drop();
+  await settle(120);
+  assert.equal(a.transport.claims, 1, `a refused window does not reconsider, claims=${a.transport.claims}`);
+  assert.equal(b.transport.holding, true, "and the leader is left alone");
+  await a.bridge.stop();
+  await b.bridge.stop();
+});
 
 test("an approval does not wait on a radio that is not there", async () => {
   const transport = new HopTransport();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
   // No device configured: nothing to claim, so the caller falls back to the
   // terminal immediately instead of parking a tool call behind a scan.
-  await bridge.start({ approvals: "dangerous", approvalTimeoutMs: 50, claimBudgetMs: 50 });
+  await bridge.start({ claimBoard: window(), approvals: "dangerous", approvalTimeoutMs: 50, claimBudgetMs: 50 });
   const started = Date.now();
   const outcome = await bridge.requestApproval({ tool: "bash", hint: "rm -rf /tmp/x", localPrompt: async () => null });
   assert.equal(outcome, "unavailable");
@@ -540,7 +772,7 @@ test("an approval does not wait on a radio that is not there", async () => {
 test("approvals off asks nothing but still follows the human", async () => {
   const transport = new HopTransport();
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ approvals: "off", device: DEVICE, claimBudgetMs: 50 });
+  await bridge.start({ claimBoard: window(), approvals: "off", device: DEVICE, claimBudgetMs: 50 });
   // Nothing needs asking, so nothing may be taken from another window for it.
   const outcome = await bridge.requestApproval({ tool: "bash", hint: "rm -rf /", localPrompt: async () => null });
   assert.equal(outcome, "unavailable");
@@ -556,7 +788,7 @@ test("a session that cannot reach the buddy stops trying on every call", async (
   const transport = new HopTransport();
   transport.hangClaims = true;
   const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
-  await bridge.start({ device: DEVICE, claimBudgetMs: 40, approvalTimeoutMs: 50 });
+  await bridge.start({ claimBoard: window(), device: DEVICE, claimBudgetMs: 40, approvalTimeoutMs: 50 });
 
   const started = Date.now();
   assert.equal(await bridge.requestApproval({ tool: "bash", hint: "ls" }), "unavailable");

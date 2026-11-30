@@ -37,6 +37,7 @@ import {
   truncateBytes,
   MAX_PROMPT_HINT_BYTES,
 } from "./protocol.ts";
+import { ClaimBoard, type Verdict } from "./claims.ts";
 import type { BridgeTransport, ScanResult, TransportState } from "./transport.ts";
 
 export type { ApprovalPolicy };
@@ -96,8 +97,30 @@ export interface BridgeConfig {
   /**
    * How long a blocked tool call waits for this session to take the buddy over
    * from another pi process before asking in the terminal instead.
+   *
+   * Timed against what a claim costs, not against patience: release_link, a
+   * worker that may have to come back to life, and a connect the adapter will not
+   * rush -- 5-6s measured, end to end. A budget under that does not fail fast, it
+   * fails *often*: the tool call gives up mid-claim, the terminal gets the asking,
+   * and the claim the human started carries on underneath anyway.
    */
   claimBudgetMs: number;
+  /**
+   * How long a claim waits before it happens, when the link is not already ours.
+   *
+   * Claiming is violent by construction: `release_link` first, so a claim that starts
+   * while another window's claim is in flight does not just lose the race -- it breaks
+   * the handover it lost to, and both sides start over. The grace is the window in
+   * which the press that was actually meant can land and be seen by the board, so the
+   * claim that goes through is the one the human is looking at.
+   *
+   * It is not a lock and cannot be: two windows can start their timers at the same
+   * moment and both sit for the same interval. What it buys is the overwhelmingly
+   * common case -- a press here and a keystroke there a few hundred milliseconds apart
+   * -- for that much latency on a claim that would have won anyway. Zero skips it, and
+   * a link already held skips it too, because there is no handover to protect.
+   */
+  claimPreDelayMs: number;
   /**
    * How long to keep taking the buddy back after it fell off a live link with
    * nobody asking for it -- a reset, a flash, a battery swap, a walk out of
@@ -112,13 +135,17 @@ export interface BridgeConfig {
    */
   reclaimFirstMs: number;
   /**
-   * Losing the link this soon after an auto-reclaim means somebody took it back,
-   * not that the buddy fell over again, and chasing that is a fight: each claim
-   * is the drop that arms the other side. One session therefore gets one chase
-   * per human decision -- see `intentAt`. Measured on hardware before that rule
-   * existed: nine hand-overs in 56s between two windows, no human involved.
+   * Where the claim board lives. Default: a directory under the system temp
+   * filesystem, which is the same one every other pi process on this machine reads
+   * -- see claims.ts. Set it to a private directory in tests, where "another
+   * session" is simulated and must not be able to see the real one.
    */
-  reclaimFightMs: number;
+  claimDir?: string;
+  /**
+   * A claim board to use instead of the one in `claimDir`. For tests, where two
+   * "windows" run in one process and need identities that are not both this pid.
+   */
+  claimBoard?: ClaimBoard;
   /**
    * Short label for this session, sent with a pending permission prompt so the
    * device can show which pi window is asking. Deliberately not persisted: a tag
@@ -135,10 +162,10 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   statusPollMs: 15_000,
   turnEvents: false,
   minSnapshotGapMs: 400,
-  claimBudgetMs: 3_000,
+  claimBudgetMs: 10_000,
+  claimPreDelayMs: 250,
   reclaimMs: 120_000,
   reclaimFirstMs: 12_000,
-  reclaimFightMs: 30_000,
 };
 
 export interface ApprovalRequest {
@@ -175,6 +202,18 @@ const CLAIM_COOLDOWN_MS = 15_000;
 const RECLAIM_MAX_DELAY_MS = 20_000;
 /** How long to listen for advertisements before deciding the buddy is not there. */
 const RECLAIM_SCAN_MS = 2_500;
+
+/** `approvalTimeoutMs: 0` means the prompt waits forever, so the mask cannot expire
+ * with it: a crashed question would take the buddy out of circulation. */
+const MASK_TTL_NO_TIMEOUT_MS = 300_000;
+
+/** How often a claim waiting on somebody else's question asks whether it is over. */
+const MASK_POLL_MS = 250;
+
+/** How long a mask outlives its last refresh. */
+function maskTtlFor(config: BridgeConfig): number {
+  return config.approvalTimeoutMs > 0 ? config.approvalTimeoutMs : MASK_TTL_NO_TIMEOUT_MS;
+}
 
 async function withBudget(work: Promise<void>, budgetMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -302,27 +341,29 @@ export class BuddyBridge {
   private reclaimTimer?: ReturnType<typeof setTimeout>;
   private reclaimScanning = false;
   /**
-   * When the human last said this window should have the buddy: typed in it, picked
-   * a device, `/buddy on`. 0 until they do. This is the authority a chase is drawn
-   * from, and unlike a link it is not refreshed by taking the buddy back -- which
-   * is the whole reason two windows can no longer chase each other in circles.
+   * Set when this window is not the one the human is using: another process
+   * stamped the claim board more recently, which is a decision made in a window
+   * this one cannot see. It is the difference between a status line that says
+   * "disconnected" and one that says what actually happened and what ends it, and
+   * it clears the next time a keyboard is used here.
    */
-  private intentAt = 0;
-  /** When an auto-reclaim last handed this session the link. 0 = never. */
-  private autoHeldAt = 0;
+  private displaced = false;
   /**
-   * Set when a link was lost to another window right after this one took it back
-   * automatically, so the chase stopped rather than gave up. It is the difference
-   * between a status line that says "disconnected" and one that says what actually
-   * happened and what ends it, and it clears on the next decision at the keyboard.
+   * Who may claim the buddy, read off a directory of files named by pid. The
+   * bridge stamps it on human input and consults it before reaching for the pet on
+   * its own, which is the only way to know that another window -- not the buddy --
+   * ended its claim. See claims.ts.
    */
-  private foughtAway = false;
+  private board: ClaimBoard;
 
   constructor(transport: BridgeTransport, store: StateStore, events: BridgeEvents = {}) {
     this.transport = transport;
     this.store = store;
     this.events = events;
     this.config = { ...DEFAULT_CONFIG };
+    this.board = new ClaimBoard({ dir: this.config.claimDir });
+    this.board.onLog = (level, message) => this.events.onLog?.(level, message);
+    this.board.maskTtlMs = maskTtlFor(this.config);
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -337,6 +378,18 @@ export class BuddyBridge {
         .map(([key]) => key),
     );
     Object.assign(this.config, config);
+    // The board is process-wide, so config can only re-point it, never replace it
+    // mid-flight without stranding the stamp a human already wrote.
+    if (config.claimBoard) {
+      this.board = config.claimBoard;
+      this.board.onLog = (level, message) => this.events.onLog?.(level, message);
+    } else if (config.claimDir && config.claimDir !== this.board.dirPath) {
+      this.board = new ClaimBoard({ dir: config.claimDir });
+      this.board.onLog = (level, message) => this.events.onLog?.(level, message);
+    }
+    // A mask means as long as a question can still be on the screen, so it ages with
+    // the timeout this session is running under rather than with the board's own idea.
+    this.board.maskTtlMs = maskTtlFor(this.config);
     this.applyPersisted(explicit);
     this.sessionOpen = true;
     this.linkUp = false;
@@ -348,6 +401,8 @@ export class BuddyBridge {
         this.events.onState?.(event.state);
       } else if (event.type === "log") {
         this.events.onLog?.(event.level, event.message);
+      } else if (event.type === "claim_lost") {
+        this.handleDisplaced(event.holder);
       }
     });
     await this.transport.start().catch((error) => {
@@ -391,11 +446,34 @@ export class BuddyBridge {
       void this.transport.close().catch(() => undefined);
       this.stopTimers();
     } else {
-      this.intentAt = Date.now();
-      this.foughtAway = false;
+      this.board.touch();
+      this.displaced = false;
       this.startTimers();
       void this.connect();
     }
+  }
+
+  /**
+   * Our own worker refused to reconnect because the claim board found a stamp newer
+   * than ours: a human is working in another window, and BlueZ will let it in
+   * whenever it likes. Stand down and say so.
+   *
+   * This is the only way to find out, which is the entire reason the board exists. A link belongs to the adapter, so the one under us does not have to
+   * drop for the pet to stop being ours -- and when it does not drop, this
+   * session keeps reporting a buddy it is not attached to, pushing snapshots the
+   * device ignores and queueing approval prompts nobody will ever see there. The
+   * newest human decision wins, so this one closes the link it no longer owns
+   * rather than arguing with a connection.
+   */
+  private handleDisplaced(holder: number | undefined): void {
+    if (!this.sessionOpen) return;
+    this.endReclaim();
+    this.displaced = true;
+    this.events.onLog?.(
+      "warn",
+      `pid ${holder ?? "?"} claimed the buddy in another window; press Enter here to take it back`,
+    );
+    void this.transport.close().catch(() => undefined);
   }
 
   get isEnabled(): boolean {
@@ -432,7 +510,7 @@ export class BuddyBridge {
    * chasing because chasing it would be a fight, and only Enter here changes that.
    */
   get fought(): boolean {
-    return this.foughtAway;
+    return this.displaced;
   }
 
   get state(): TransportState {
@@ -449,8 +527,8 @@ export class BuddyBridge {
 
   /** Remember a device and (re)connect to it. */
   async connectTo(target: string, name?: string): Promise<void> {
-    this.intentAt = Date.now();
-    this.foughtAway = false;
+    this.board.touch();
+    this.displaced = false;
     this.store.save({ device: target, deviceName: name });
     this.config.device = target;
     if (name !== undefined) this.config.deviceName = name;
@@ -463,7 +541,7 @@ export class BuddyBridge {
    * Every caller is a human decision -- Enter in this window (noteUserInput),
    * `/buddy connect`, `/buddy on`, a tool call that needs an answer from a
    * background session -- except the reclaim ladder, which calls it on its own
-   * schedule and is bounded by chaseable() and inFight() instead. Nothing here
+   * schedule and is bounded by chaseable() and the claim board instead. Nothing here
    * retries on its own: if it did, N open sessions would each reconnect the moment
    * the pet dropped, which is worse than not connected because it makes the
    * adapter unusable for all of them.
@@ -499,12 +577,12 @@ export class BuddyBridge {
    * on every Enter.
    */
   noteUserInput(): void {
-    // Stamped before the early returns: typing here is what authorizes a chase
-    // later, and that has to be recorded even when this window already has the
-    // buddy and there is nothing to connect. It also ends a lost fight, which is
-    // exactly what the message asking for Enter is on about.
-    this.intentAt = Date.now();
-    this.foughtAway = false;
+    // Stamped before the early returns, and before anything else: this touch is
+    // what a claim is drawn from later, including a chase this session starts after
+    // the human has walked away from the keyboard. It also ends a lost claim, which
+    // is exactly what the message asking for Enter is on about.
+    this.board.touch();
+    this.displaced = false;
     if (!this.enabled || this.connected) return;
     if (this.claimInFlight) return;
     const claim = this.connect();
@@ -841,7 +919,7 @@ export class BuddyBridge {
       this.linkUp = true;
       this.everLinkUp = true;
       this.claimFailedAt = 0;
-      this.foughtAway = false;
+      this.displaced = false;
       this.noteReclaimed();
       // One-shot on connect: time sync then owner (REFERENCE.md).
       this.transport.write(encodeLine(timeSync()));
@@ -855,19 +933,14 @@ export class BuddyBridge {
       this.linkUp = false;
       if (wasUp && this.enabled) {
         // The pet is gone, and the two ways that happens are indistinguishable
-        // from here: the human took it to another window, or nobody did anything.
-        // A chase is allowed for the second reading, and what makes it safe is
-        // that a chase is paid for out of the human's last decision rather than
-        // out of the link itself, so taking the buddy back never earns the right
-        // to take it back again. See inFight() and armReclaim().
-        if (this.inFight()) {
-          this.foughtAway = true;
-          this.events.onLog?.(
-            "warn",
-            "buddy taken by another window; press Enter here to settle it",
-          );
-          void this.transport.close().catch(() => undefined);
-        } else if (this.chaseable()) this.armReclaim();
+        // from here: the human took it to another window, or the buddy fell over.
+        // What used to settle that was a heuristic about how recently this session
+        // had the link, and it settled it wrong often enough to trade the pet
+        // between two windows nine times in a minute. Now the question goes to the
+        // claim board, where the answer is a fact rather than a guess -- and the
+        // transport is closed either way, because a worker left running would
+        // reconnect without asking anybody.
+        if (this.chaseable()) this.armReclaim();
         else void this.transport.close().catch(() => undefined);
       }
       this.rejectActivePrompt("unavailable");
@@ -875,39 +948,53 @@ export class BuddyBridge {
   }
 
   /**
-   * True when there is a saved buddy worth chasing, the human has asked for it
-   * here at some point, and nothing in this session says "leave it alone"
-   * (`/buddy off`, session_shutdown -- both of which `endReclaim` and clear any
-   * timer already running).
+   * True when there is a saved buddy worth chasing, this session has ever been
+   * typed at, and nothing in it says "leave it alone" (`/buddy off` and
+   * session_shutdown both `endReclaim` and clear any timer already running).
    *
-   * The human-input term is not decoration: a session only ever reaches for the
-   * buddy without being asked if somebody has typed in it. A background agent that
-   * attached through an approval has no such credit, so when the human's Enter in
-   * another window takes the pet, the background session lets go instead of
-   * helping itself back.
+   * The stamp on the claim board is not decoration: a session only ever reaches for
+   * the buddy without being asked if a human asked for it here once. A background
+   * agent that attached through an approval has no such stamp, so when the human's
+   * Enter in another window takes the pet, the background session lets go instead
+   * of helping itself back.
    */
   private chaseable(): boolean {
     return (
       this.sessionOpen &&
       this.config.reclaimMs > 0 &&
-      this.intentAt > 0 &&
+      !this.displaced &&
+      this.board.hasOwnStamp() &&
       (this.config.device ?? "") !== ""
     );
   }
 
   /**
-   * True when this link was lost to a fight rather than to an accident: we took
-   * the buddy back ourselves a moment ago, nothing since then came from the
-   * keyboard, and now the link is gone again. Nobody resets a buddy twice in three
-   * seconds; the other window reclaimed it, and its claim was the drop. Chasing
-   * that is how two windows trade the pet forever, because every claim is exactly
-   * the event that arms the other side -- so it stops here, out loud, and Enter
-   * settles it wherever the human wants it.
+   * Whether this session may reach for the buddy on its own, which is not the same
+   * question as whether a human asked it to. Says so out loud when the answer is no,
+   * because the reason it is no is another window -- invisible from here in every
+   * other way -- and "press Enter there, or here" is the whole of what a human can
+   * do about it.
    */
-  private inFight(): boolean {
-    if (this.autoHeldAt === 0) return false;
-    if (this.intentAt > this.autoHeldAt) return false;
-    return Date.now() - this.autoHeldAt <= this.config.reclaimFightMs;
+  private boardAllowsClaim(): boolean {
+    const verdict = this.board.check();
+    if (verdict.allowed) return true;
+    this.displaced = true;
+    this.events.onLog?.("warn", this.boardReason(verdict));
+    return false;
+  }
+
+  /**
+   * Two refusals, because they have two remedies. Somebody else was typed in more
+   * recently: pressing Enter here settles that. Somebody else has a question on the
+   * screen: pressing Enter here would be interrupting it, and the asking does not have
+   * to happen on the pet at all.
+   */
+  private boardReason(verdict: { beatenBy: number; ageMs: number; reason: "masked" | "stale" }): string {
+    const age = Math.max(1, Math.round(verdict.ageMs / 1000));
+    return verdict.reason === "masked"
+      ? `pid ${verdict.beatenBy} has a question on the buddy; leaving the buddy with it`
+      : `another window (pid ${verdict.beatenBy}) was typed in ${age}s ago; ` +
+          "leaving the buddy with it -- press Enter here to take it back";
   }
 
   /**
@@ -920,9 +1007,10 @@ export class BuddyBridge {
    * see is a window *claiming* -- a claim is release_link and then a 4-6s connect,
    * and for those seconds the buddy is advertising and looks free to everybody.
    * That is why the scan is not what keeps two windows honest, and cannot be: the
-   * rule is that a chase is spent from the human's decision, so a fight is over by
-   * the second exchange (inFight), and the grace above is what makes the first one
-   * rare. Between them: one flap worst case, no loop, and Enter ends it.
+   * claim board is. Every attempt here asks it first, so a chase stops the moment
+   * another window becomes the one a human touched last -- and the grace above is
+   * what makes the first collision rare enough to ignore. Worst case: one flap, no
+   * loop, and Enter anywhere ends it.
    *
    * The transport is closed on the way in deliberately: the worker's own
    * connection loop reconnects with no idea who might be holding the link, and
@@ -961,6 +1049,11 @@ export class BuddyBridge {
       this.scheduleReclaim();
       return;
     }
+    // The board is asked before the radio is, on every attempt: it is two syscalls,
+    // and it is the only thing that can tell a buddy another window is holding from
+    // a buddy that fell over. A chase that ignores it is a claim, and a claim is a
+    // disconnect on whoever has the link.
+    if (!this.boardAllowsClaim()) return this.endReclaim();
     if (Date.now() >= cycle.deadline) {
       this.endReclaim();
       this.events.onLog?.(
@@ -976,13 +1069,7 @@ export class BuddyBridge {
     // or a newer drop re-armed it while the scan was out; either way this
     // continuation has no business scheduling a second attempt on top of it.
     if (!this.reclaim) return;
-    if (waiting) {
-      await this.connect();
-      // Only a claim that came from this chase counts as taking it by ourselves.
-      // Stamping the human's Enter as well would make the next unremarkable drop
-      // look like a fight and refuse a chase the human just asked for.
-      if (this.connected) this.autoHeldAt = Date.now();
-    }
+    if (waiting) await this.connect();
     if (!this.reclaim || this.connected) return;
     cycle.delay = Math.min(cycle.delay * 2, RECLAIM_MAX_DELAY_MS);
     this.scheduleReclaim();
@@ -1098,17 +1185,89 @@ export class BuddyBridge {
       // But the radio may simply be off, and a tool call must not be parked behind
       // it -- so the wait is budgeted, and failures cool off. A claim that lands
       // later still attaches.
-      await this.claimForApproval();
+      // Read before the claim, not after: if the claim is what takes a while, an abort
+      // during it is a human who changed their mind, and that must not be mistaken for
+      // a claim nobody made.
+      const humanInitiated = request.signal === undefined || !request.signal.aborted;
+      await this.claimForApproval(humanInitiated);
       if (!this.connected) return "unavailable" as const;
       return this.queueApproval(request);
     }
     return this.queueApproval(request);
   }
 
-  private async claimForApproval(): Promise<void> {
+  private async claimForApproval(humanInitiated = false): Promise<void> {
     if (this.claimFailedAt !== 0 && Date.now() - this.claimFailedAt < CLAIM_COOLDOWN_MS) return;
+    // An approval does not go through the board's ranking, and it is worth being exact
+    // about why: the other window is not asking anything, this one has a tool call
+    // parked on an answer that has to be given where a human can see it, and losing
+    // that contest to an idle window is how a question ends up with nobody in it.
+    // What it does respect is a question already on the screen -- so it waits for the
+    // mask, then claims, then puts its own question up and masks the rest.
+    if (!(await this.waitForMask())) return;
+    await this.preDelayFor(humanInitiated ? "human" : "approval");
+    // The first mask is a reservation, taken before the radio is touched: a question
+    // five seconds away from being on the screen should already keep another window
+    // from settling in. The prompt's own `touchMask` then restamps it, and that second
+    // write is the one the arithmetic runs on -- the deadline moves to when the question
+    // actually appeared, which is when the pet's dialog started its own count.
+    this.board.touch();
+    this.board.touchMask();
     await withBudget(this.connect(), this.config.claimBudgetMs);
-    if (!this.connected) this.claimFailedAt = Date.now();
+    if (!this.connected) {
+      this.claimFailedAt = Date.now();
+      this.board.clearMask();
+    }
+  }
+
+  /**
+   * How long to sit before taking the radio, depending on who asked. A human-driven
+   * claim is capped by the approval timeout it is parked behind -- delaying a claim
+   * past the moment its own question stops mattering is just a longer way of failing
+   * -- and a claim nobody is waiting on gets the configured grace.
+   */
+  private async preDelayFor(priority: "human" | "approval"): Promise<void> {
+    // Nothing held and nothing targetable: there is no handover in flight to protect,
+    // and a session with no buddy configured has to fall through to the terminal right
+    // away -- waiting first would be a silent tax on every gated tool call in a window
+    // that is not using the pet at all.
+    if (this.connected || (this.config.device ?? "") === "") return;
+    const configured = this.config.claimPreDelayMs;
+    const ms = priority === "human"
+      ? Math.min(configured, this.config.approvalTimeoutMs)
+      : configured;
+    if (ms <= 0) return;
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Wait out another session's question. Bounded by that question's own timeout -- the
+   * clock it runs on is not ours, and past that point it is either answered or gone --
+   * and then the ask falls back to the terminal, which is the degraded path the bridge
+   * already has for a buddy it cannot reach.
+   */
+  private async waitForMask(): Promise<boolean> {
+    for (;;) {
+      const held = this.board.maskHeld();
+      if (held === undefined) return true;
+      // The wait is the mask's remaining life and nothing more. Somebody else's
+      // question has a start time in that file's mtime and a length in a constant both
+      // processes read the same way, so the moment it stops meaning anything is
+      // computable rather than something to poll for and hope about -- waiting the full
+      // timeout from here would be a second question's worth of delay charged to this
+      // one, and waiting past it at all would mean this session outlasted the only
+      // evidence it was acting on.
+      const left = this.board.maskTtlMs - held.ageMs;
+      if (left <= 0) {
+        this.events.onLog?.(
+          "warn",
+          `pid ${this.board.maskOwner()} has had a question on the buddy for ` +
+            `${Math.max(1, Math.round(held.ageMs / 1000))}s; asking in the terminal`,
+        );
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(MASK_POLL_MS, left)));
+    }
   }
 
   private queueApproval(request: ApprovalRequest): Promise<ApprovalOutcome> {
@@ -1136,6 +1295,7 @@ export class BuddyBridge {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.board.clearMask();
         request.signal?.removeEventListener("abort", onAbort);
         controller.abort();
         this.activePrompt = undefined;
@@ -1146,6 +1306,14 @@ export class BuddyBridge {
 
       this.activePrompt = { id, tool, hint, resolve: finish };
       request.signal?.addEventListener("abort", onAbort, { once: true });
+      // Mask, then draw, and only once. The mtime of that file is when the question
+      // started -- the same instant the pet's own dialog starts -- and every party
+      // decides whether the question is still live by the same subtraction against the
+      // same constant. Refreshing it would move the start time, which is the one thing
+      // the arithmetic is not allowed to lose: a refreshed mask is an approval that
+      // outlives its own timeout and quietly grounds every other window on the machine.
+      this.board.touch();
+      this.board.touchMask();
       this.sendSnapshot(true);
 
       if (this.config.approvalTimeoutMs > 0) {
@@ -1173,6 +1341,22 @@ export class BuddyBridge {
       }
     });
   }
+
+  /**
+   * Hold the board while a prompt is on the screen.
+   *
+   * A prompt is the one thing in this protocol that a session cannot afford to lose
+   * mid-flight: a tool call is parked, the human is reading the question, and a
+   * claim from elsewhere does not just move the pet -- it moves the question, which
+   * comes back here as "unavailable" and the tool waits on a terminal the human was
+   * not looking at. So the stamp is refreshed, not just laid down once: the first
+   * one was made before the claim, and a prompt can sit open for the whole approval
+   * timeout, during which any number of chases ask the board who is newest.
+   *
+   * The interval only has to stay inside the other window's grace -- a chase waits
+   * twice as long as a claim takes before it looks -- so two seconds is not a poll so
+   * much as it is a refusal to be outranked by a clock tick.
+   */
 
   private rejectActivePrompt(outcome: ApprovalOutcome): void {
     this.activePrompt?.resolve(outcome);

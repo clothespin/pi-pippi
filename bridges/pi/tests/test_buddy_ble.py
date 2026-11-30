@@ -190,6 +190,50 @@ class EmitTests(unittest.TestCase):
         self.assertNotIn("line", record)
 
 
+class WriteGapTests(unittest.TestCase):
+    """A worker that cannot write has to say so, because nothing else will.
+
+    BlueZ hands the ACL to another process without disturbing this one's connection
+    object, and a worker in that state still answers `ping` and still accepts writes.
+    So the only report that ever arrives is a write that could not land -- and a
+    bridge that never hears it keeps a green status light and queues approval prompts
+    on a pet that stopped listening three minutes ago.
+    """
+
+    def worker(self) -> Worker:
+        worker = Worker("ble", buddy_ble.parse_args(["--mode", "ble"]))
+        worker.client = None  # the ATT channel is gone; bleak never said so
+        worker.target = "AA:BB:CC:DD:EE:FF"
+        return worker
+
+    def events(self, worker: Worker, calls: int) -> list[dict]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            for _ in range(calls):
+                asyncio.run(worker.ble_write(b'{"cmd":"status"}\n'))
+        return [json.loads(line) for line in buffer.getvalue().splitlines() if line]
+
+    def test_a_write_that_cannot_land_is_reported_as_a_lost_link(self) -> None:
+        states = [e for e in self.events(self.worker(), 1) if e.get("event") == "state"]
+        self.assertEqual(len(states), 1, f"expected one state event: {states}")
+        self.assertFalse(states[0]["connected"])
+        self.assertEqual(states[0]["address"], "AA:BB:CC:DD:EE:FF")
+        self.assertIn("not connected", states[0]["error"])
+
+    def test_one_report_per_gap_not_one_per_snapshot(self) -> None:
+        # Snapshots go out on a keepalive; a report per frame would be the same news
+        # forever, and the bridge only needs it once to stop believing the link.
+        states = [e for e in self.events(self.worker(), 5) if e.get("event") == "state"]
+        self.assertEqual(len(states), 1)
+
+    def test_a_gap_after_a_connection_is_news_again(self) -> None:
+        worker = self.worker()
+        self.events(worker, 1)
+        worker.reported_write_gap = False  # a connection came back and reset it
+        states = [e for e in self.events(worker, 1) if e.get("event") == "state"]
+        self.assertEqual(len(states), 1, "the second loss has to be reported too")
+
+
 class WorkerSimulateTests(unittest.TestCase):
     def make_args(self) -> Any:
         return buddy_ble.parse_args(["--mode", "simulate"])
