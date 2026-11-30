@@ -47,7 +47,7 @@ import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { classifyToolCall, parsePolicy, previewInput } from "./approvals.ts";
-import { BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
+import { askWithDeadline, BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
 import { MAX_PROMPT_TAG_BYTES, sanitizeTag, truncateBytes } from "./protocol.ts";
 import { FileStateStore, guessOwner, guessSessionTag } from "./state.ts";
 import { NullTransport, WorkerTransport, type BridgeTransport } from "./transport.ts";
@@ -377,15 +377,14 @@ export default function activate(pi: ExtensionAPI): void {
     // session" indistinguishable from "approvals are off", so fall back to the
     // terminal, which is the one approval surface still ours.
     if (localPrompt) {
-      let answered: boolean | null = null;
-      // ctx.signal is absent outside the interactive host; the dialog still needs
-      // one, and an already-abandoned tool call must not open one.
-      const signal = ctx.signal ?? new AbortController().signal;
-      try {
-        answered = await localPrompt(signal);
-      } catch {
-        answered = null;
-      }
+      // Bounded by the same clock the pet was given: an unanswered dialog in a
+      // terminal is a tool call parked forever, and "forever" is the one thing an
+      // approval is not allowed to be now that the buddy side keeps time.
+      const answered = await askWithDeadline(
+        localPrompt,
+        bridge.config.approvalTimeoutMs,
+        ctx.signal,
+      );
       if (answered === true) return undefined;
       if (answered === false) {
         return { block: true, reason: `Denied in the terminal (risk: ${decision.risk ?? decision.tool}).` };

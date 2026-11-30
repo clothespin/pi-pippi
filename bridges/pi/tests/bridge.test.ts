@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BuddyBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
+import { askWithDeadline, BuddyBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
 import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
 
 class FakeTransport implements BridgeTransport {
@@ -732,4 +732,58 @@ test("a phase is not reported for a session that is not running", () => {
   // so running and phase must not disagree about what is happening.
   assert.equal(snapshot.running, 0);
   assert.equal(snapshot.phase, "prefill");
+});
+
+test("a terminal dialog cannot outlive the approval window", async () => {
+  // The pet dismisses its own dialog after the approval timeout, and has always been
+  // able to: the timeout is a constant, so the device needs nothing from the host to
+  // know when a question is over. The terminal was the surface that never stopped
+  // asking, which made a session whose pet was busy into a tool call parked with no
+  // deadline anywhere in sight.
+  const never = () => new Promise<boolean | null>(() => {});
+  const started = Date.now();
+  assert.equal(await askWithDeadline(never, 40), null, "expiry is the absence of an answer");
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 30 && elapsed < 400, `asked for 40ms, waited ${elapsed}ms`);
+});
+
+test("an expired dialog stops being a dialog", async () => {
+  // Resolving the promise is not enough. A human staring at a confirmation that can no
+  // longer be honoured is the same bug with a face, so the signal has to close it.
+  let sawSignal: AbortSignal | undefined;
+  const outcome = await askWithDeadline(
+    (signal) => {
+      sawSignal = signal;
+      return new Promise<boolean | null>(() => {}); // the human is never coming back
+    },
+    30,
+  );
+  assert.equal(outcome, null);
+  assert.equal(sawSignal?.aborted, true, "the dialog was told to close");
+});
+
+test("a human who answers in time is not timed out", async () => {
+  assert.equal(await askWithDeadline(async () => true, 5_000), true);
+  assert.equal(await askWithDeadline(async () => false, 5_000), false);
+  // A window of zero means "no window", which is a request that waits, not one that
+  // is instantly refused -- the config knob that disables timeouts must not become a
+  // knob that auto-denies.
+  assert.equal(await askWithDeadline(async () => true, 0), true);
+});
+
+test("a tool call abandoned while asking takes the dialog with it", async () => {
+  const outer = new AbortController();
+  let inner: AbortSignal | undefined;
+  const asked = askWithDeadline(
+    (signal) =>
+      new Promise<boolean | null>((resolve) => {
+        inner = signal;
+        signal.addEventListener("abort", () => resolve(null), { once: true });
+      }),
+    5_000,
+    outer.signal,
+  );
+  outer.abort();
+  assert.equal(await asked, null);
+  assert.equal(inner?.aborted, true);
 });

@@ -180,9 +180,11 @@ async function withBudget(work: Promise<void>, budgetMs: number): Promise<void> 
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     work.catch(() => undefined),
+    // Not `unref`: this timer is the only thing that ends the wait when the claim
+    // underneath never answers, and a caller parked on `await` cannot make progress
+    // without it -- see the approval timeout for the symptom.
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, budgetMs);
-      timer.unref?.();
     }),
   ]);
   clearTimeout(timer);
@@ -1147,8 +1149,15 @@ export class BuddyBridge {
       this.sendSnapshot(true);
 
       if (this.config.approvalTimeoutMs > 0) {
+        // Ref'd, on purpose, and this line is the whole approval contract. A timer can
+        // be marked `unref` to tell node not to stay alive for it, and this one was --
+        // which reads as harmless, because the process has a terminal and a radio and
+        // something else always pending. But somebody is waiting on the *outcome* of
+        // this timer: an awaited tool call has no other way to end. So on a quiet
+        // process the loop empties, node exits with the await abandoned, and the session
+        // side of an approval waits forever while the device clears its own prompt on
+        // schedule. Anything that resolves a promise somebody is holding is a handle.
         timer = setTimeout(() => finish("timeout"), this.config.approvalTimeoutMs);
-        timer.unref?.();
       }
 
       if (request.localPrompt) {
@@ -1214,6 +1223,59 @@ export class BuddyBridge {
     }
     const done = await this.sendCommand("char_end", {}, 10_000);
     return done.ok ? { ok: true } : { ok: false, error: String(done.error ?? "char_end failed") };
+  }
+}
+
+/**
+ * Ask a human in the terminal, but not past the approval window.
+ *
+ * The approval timeout is a constant, and every party on this machine already has it:
+ * that is what makes the mask work without a single message between sessions -- a
+ * question is live while `now - mtime(APPROVAL) <= TIMEOUT` and is not afterwards, and
+ * nobody has to be told. The terminal had not got that memo. A dialog there is waiting
+ * for an answer with no clock attached to it, so a session whose pet was unavailable
+ * parked the tool call indefinitely, and the only thing that ever ended was a human
+ * walking over to the keyboard. Same constant, same arithmetic, one fewer way for the
+ * surfaces of one approval to disagree about whether the question is still being asked.
+ *
+ * Expiry is a `null`, the same value a dismissed dialog returns: neither surface may
+ * invent an answer, and a window that closed is not a denial -- it is the absence of
+ * one, which the caller already knows how to report.
+ */
+export async function askWithDeadline(
+  ask: (signal: AbortSignal) => Promise<boolean | null>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<boolean | null> {
+  const controller = new AbortController();
+  signal?.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  if (signal?.aborted) controller.abort(signal.reason);
+  if (timeoutMs <= 0) {
+    // No window configured means the human is in no hurry, not that the asking is off.
+    try {
+      return await ask(controller.signal);
+    } catch {
+      return null;
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      ask(controller.signal),
+      // Ref'd, like the prompt's own timer: a promise somebody is holding can only be
+      // ended by a handle, so a timer that is allowed to be skipped is a tool call that
+      // is allowed to hang.
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort(new Error("approval window closed"));
+          resolve(null);
+        }, timeoutMs);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

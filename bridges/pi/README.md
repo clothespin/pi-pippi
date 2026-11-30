@@ -116,7 +116,12 @@ the terminal and `prompt:{id,tool,hint}` on the device. Whichever answers
 first wins and the other is dismissed, so the device is usable as the only
 interface (`/buddy` dialogs notwithstanding). No answer within 60s blocks the
 tool call with an explanation; set `PI_BUDDY_APPROVAL_TIMEOUT=0` to wait
-forever, or `PI_BUDDY_ON_TIMEOUT=allow` to fail open.
+forever, or `PI_BUDDY_ON_TIMEOUT=allow` to fail open. The 60s is one number and
+it bounds both surfaces: the pet's dialog is cleared by the host when it expires
+(the device counts up and turns red at 10s, but nothing on it dismisses a
+question), and the terminal dialog now closes on the same clock rather than
+waiting out a human who has left the desk. An expired dialog is not a denial --
+it is the absence of an answer, and the call stays blocked either way.
 
 If this session cannot ask the human, the call is *not* silently allowed. A
 link that drops mid-approval, or a session that does not hold the buddy, falls
