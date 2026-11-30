@@ -30,10 +30,10 @@
  * `stat -c %W` reports a real creation time, so "it reads 0 on tmpfs" is true of
  * some systems and load-bearing on none of them.
  *
- * Implemented twice: here, for the bridge, and in worker/claim_board.py for the
- * worker that holds the radio. Both read the same directory the same way, and
- * `command()` is the same check as a shell one-liner for anyone watching from
- * outside.
+ * One implementation, and the worker used to be the second voice that needed it:
+ * the radio now lives in this process too, so `command()` is the same check as a
+ * shell one-liner for anyone watching from outside -- which is the only way to
+ * audit a decision made by four pi windows at once.
  */
 
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -90,6 +90,8 @@ export interface BoardConfig {
    * mask is standing in for. See MASK_NAME for the subtraction.
    */
   maskTtlMs: number;
+  /** How long a dial in progress means anything: see CLAIM_TTL_MS. */
+  claimTtlMs: number;
 }
 
 export function defaultBoardDir(): string {
@@ -149,6 +151,21 @@ export type Verdict =
  */
 const MASK_NAME = "APPROVAL";
 
+/**
+ * How long a dial in progress is believed.
+ *
+ * A connect that is merely slow is not a claim that has been abandoned, so this has to
+ * clear the worst case rather than the usual one: about 6s measured here for a whole
+ * release-and-dial, against a 25s timeout on the D-Bus call itself. Being fooled the
+ * other way -- sitting out a few seconds while nobody is dialing -- is merely
+ * annoying, and it is self-correcting: the marker is unlinked when the dial ends, so
+ * the TTL is only ever paid by a process that died in the middle of one.
+ */
+const CLAIM_TTL_MS = 25_000;
+
+/** One file, whoever is dialing: see touchClaim. */
+const CLAIM_NAME = "CLAIM";
+
 /** One session's stamp: who, and when they were last asked for the buddy. */
 interface Stamp {
   pid: number;
@@ -176,6 +193,9 @@ export class ClaimBoard {
   maskTtlMs: number;
   /** The mtime our own mask was written with, which is how a release knows whose it is. */
   private maskWritten: number | undefined = undefined;
+  /** The same, for a dial in progress: whose marker this session wrote, if any. */
+  private claimWritten: number | undefined = undefined;
+  private claimTtlMs: number;
   private pid: number;
   private rivalTtlMs: number;
   private tieMs: number;
@@ -191,9 +211,10 @@ export class ClaimBoard {
     // aged out by that number; the stamp TTL is the next best ceiling, and liveness is
     // what actually retires a mask whose holder is gone.
     this.maskTtlMs = config.maskTtlMs ?? RIVAL_TTL_MS;
-    // A worker's parent is the pi process, so stamping for the parent is what makes
-    // the bridge's touch and the worker's claim the same claim -- and what makes
-    // pi's exit the thing that retires it.
+    this.claimTtlMs = config.claimTtlMs ?? CLAIM_TTL_MS;
+    // One pid per process, which is the whole point: the keystroke and the claim
+    // are made by the same hand now, and pi's exit is the thing that retires the
+    // stamp. Two pi sessions in one terminal are two pids, so they are two lines.
     this.pid = config.pid ?? process.pid;
     this.rivalTtlMs = config.rivalTtlMs ?? RIVAL_TTL_MS;
     this.tieMs = config.tieMs ?? TIE_MS;
@@ -305,6 +326,97 @@ export class ClaimBoard {
 
   private maskFile(): string {
     return join(this.dir, MASK_NAME);
+  }
+
+  // ------------------------------------------------------- a dial in progress
+
+  /**
+   * Say "I am dialing the buddy right now", and read whether somebody else is.
+   *
+   * The stamps answer who the human wants and the mask answers who is asking a
+   * question. Neither answers the one thing a reconnecting window needs to know before
+   * it reaches for a buddy that scans as free: whether another session has already
+   * begun the few seconds of work that makes it not free. A claim is `disconnect
+   * whoever holds it` and then dial, and for the length of that dial the device is
+   * advertising, connected to nobody, and looks exactly like an invitation. Two windows
+   * doing that to each other was measured as nine hand-overs in 56s, each one caused by
+   * the other's claim looking like an open door.
+   *
+   * So the marker is the same trick as the mask: a file whose mtime is when the thing
+   * started, read the same way by every party, expired by subtraction rather than by a
+   * timer somebody has to keep. It is cleared the moment the dial finishes -- up or
+   * down -- so a wait caused by it is the length of the dial and not the length of a
+   * timeout, and a session killed mid-claim leaves behind a marker that stops meaning
+   * anything on its own.
+   *
+   * It is deliberately *not* part of `check()`. A dial refreshes its mtime on every
+   * retry while a stamp only moves when a human types, so folding the two together
+   * would let a reconnect loop outrank the window the human is actually in, forever --
+   * which is the failure the whole board exists to prevent. `check()` is about
+   * permission and does not move; this is about a few seconds, and the right answer to
+   * it is "wait", never "stand down".
+   */
+  touchClaim(): void {
+    try {
+      writeFileSync(this.claimFile(), `${this.pid}\n`);
+      this.claimWritten = statSync(this.claimFile()).mtimeMs;
+    } catch (error) {
+      // Worth one line: a board that cannot be written means every other window reads
+      // "nobody is dialing" while somebody is, which is the bug this exists for.
+      this.warn(`could not mark the claim in flight (${String(error)})`);
+    }
+  }
+
+  /** Put it down, if it is still the one we put up -- the same mtime test as the mask. */
+  clearClaim(): void {
+    if (this.claimWritten === undefined) return;
+    const written = this.claimWritten;
+    this.claimWritten = undefined;
+    try {
+      if (statSync(this.claimFile()).mtimeMs === written) unlinkSync(this.claimFile());
+    } catch {
+      // Already gone, which is the same outcome.
+    }
+  }
+
+  /** A dial started elsewhere, with how far along it is. */
+  claimInFlight(now: number = Date.now()): { pid: number; ageMs: number } | undefined {
+    if (this.claimWritten !== undefined) return undefined; // ours: nobody waits for themselves
+    let at: number;
+    try {
+      const stat = statSync(this.claimFile());
+      if (!stat.isFile()) return undefined;
+      at = stat.mtimeMs;
+    } catch {
+      return undefined; // no marker, or no board: nothing is in flight
+    }
+    const ageMs = now - at;
+    if (ageMs > this.claimTtlMs) return undefined;
+    // Liveness is the cheap half of the truth: a marker from a process that no longer
+    // exists is debris whoever wrote it, and waiting on one is how a window that was
+    // killed instead of quit keeps the buddy out of everyone's reach for the TTL.
+    const pid = this.claimOwner();
+    if (pid > 0 && !this.isAlive(pid)) return undefined;
+    return { pid, ageMs };
+  }
+
+  /** Who is dialing, for a message to a human. Best effort, as with the mask. */
+  claimOwner(): number {
+    try {
+      const pid = Number(readFileSync(this.claimFile(), "utf8").trim());
+      return Number.isInteger(pid) && pid > 0 ? pid : -1;
+    } catch {
+      return -1;
+    }
+  }
+
+  /** Public so a test can age a dial on purpose, or fake a rival's. */
+  claimPath(): string {
+    return this.claimFile();
+  }
+
+  private claimFile(): string {
+    return join(this.dir, CLAIM_NAME);
   }
 
   /**

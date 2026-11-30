@@ -1,9 +1,9 @@
 /**
  * The claim board itself: who may reach for the buddy, and on what evidence.
  *
- * bridges/pi/tests/test_claim_board.py is the thorough version of these, written
- * against the worker's copy of the protocol; this file keeps the TypeScript copy
- * honest about the handful of rules the bridge actually leans on -- newest touch
+ * The thorough version of these used to live in a Python file beside the worker;
+ * this file is what remains now the radio lives in this process too, and it keeps
+ * the rules the bridge actually leans on honest -- newest touch
  * wins, never-typed-at is last in line, a dead pid is debris, ties go to the higher
  * pid, and a board that cannot be read must not stop a session working.
  *
@@ -14,7 +14,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,6 +62,11 @@ class Fixture {
       board.touch();
       utimesSync(board.pathFor(), at, at);
     }
+  }
+
+  /** What a third session thinks is dialing, by pid. */
+  claimOf(board: ClaimBoard): number | undefined {
+    return board.claimInFlight()?.pid;
   }
 
   beat(verdict: Verdict): { beatenBy: number } {
@@ -219,4 +224,67 @@ test("defaultBoardDir follows the state directory it was given", async () => {
   assert.equal(typeof alive(process.pid), "boolean");
   assert.equal(alive(process.pid), true);
   assert.equal(alive(ZOMBIE), false);
+});
+
+// -------------------------------------------------------------- a dial in progress
+
+test("a dial is visible to the window it is about to inconvenience", async () => {
+  // The scan answers "is anyone holding this" and the stamps answer "who did the human
+  // last ask". Neither answers the question a reconnecting window actually has -- is
+  // somebody halfway to the buddy right now -- and getting it wrong is what measured as
+  // nine hand-overs in 56s between two windows, each caused by the other's claim looking
+  // like an open door.
+  const f = new Fixture();
+  assert.equal(f.b.claimInFlight(), undefined, "an idle board has nobody dialing");
+  f.a.touchClaim();
+  const rival = f.b.claimInFlight();
+  assert.ok(rival, "B sees A's dial");
+  assert.equal(rival!.pid, A);
+  // Not part of check(): permission is about the human's keystroke, and a dial retries
+  // itself, so folding the two together would let a reconnect loop outrank a person.
+  assert.equal(f.b.check().allowed, true, "a dial does not refuse anyone's permission");
+  f.a.clearClaim();
+  assert.equal(f.b.claimInFlight(), undefined, "and it ends when the dial does");
+  rmSync(f.dir, { recursive: true, force: true });
+});
+
+test("a dial is never waited for by the session making it", async () => {
+  const f = new Fixture();
+  f.a.touchClaim();
+  assert.equal(f.a.claimInFlight(), undefined, "A must not sit out its own claim");
+  rmSync(f.dir, { recursive: true, force: true });
+});
+
+test("a dial that outlived its session stops being a dial", async () => {
+  // Two ways a marker is a lie: the process that wrote it is gone, or it has been
+  // sitting there longer than any connect takes. Both have to expire by subtraction --
+  // nothing is coming to clean a tmpfs, and a wait on either is a buddy nobody can get.
+  const f = new Fixture();
+  f.a.touchClaim();
+  f.living.delete(A);
+  assert.equal(f.b.claimInFlight(), undefined, "a dead pid is not dialing");
+  f.living.add(A);
+  const at = (Date.now() - 26_000) / 1000;
+  utimesSync(f.a.claimPath(), at, at);
+  assert.equal(f.b.claimInFlight(), undefined, "26s is not a connect, whatever its pid says");
+  rmSync(f.dir, { recursive: true, force: true });
+});
+
+test("putting a dial down does not put down someone else's", async () => {
+  // A claims, B claims over it, A's claim finishes -- and if A unlinks the file on the
+  // way out, B is dialing invisibly, which is the exact hole the marker exists to close.
+  const f = new Fixture();
+  f.a.touchClaim();
+  f.b.touchClaim();
+  f.a.clearClaim();
+  // `claimInFlight` is "is somebody dialing", not "am I", so the honest assertion here
+  // is about the file: A's way out must not have removed B's announcement.
+  assert.ok(existsSync(f.a.claimPath()), "A left the marker it did not write");
+  assert.equal(f.b.claimInFlight(), undefined, "and B is never made to wait on a dial by itself");
+  // ...but the file itself must still be there for a third window to see.
+  const c = f.make(333);
+  assert.equal(f.claimOf(c), B, "C still sees B's dial");
+  f.b.clearClaim();
+  assert.equal(f.claimOf(c), undefined, "and it goes when B is finished");
+  rmSync(f.dir, { recursive: true, force: true });
 });

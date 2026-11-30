@@ -144,20 +144,44 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   or by other extensions never claim, so a busy background agent cannot win the
   pet away from the window you are typing in — and a scripted pi cannot take it
   at all.
-* **A claim takes the link over.** A BlueZ connection belongs to the adapter, not
-  the process, and a connected peripheral stops advertising, so a buddy held by
-  another window is not busy but unreachable. `claim` asks BlueZ to drop the old
-  link first (`worker/buddy_ble.py:release_link`). Exclusivity is physical, which
-  is why no lock is needed: at most one process can hold the ACL, so whoever
-  connected last is the owner.
+* **A claim takes the link over, and the board -- not the radio -- decides who had
+  it.** A BlueZ connection belongs to the adapter, not the process, and a connected
+  peripheral stops advertising, so a buddy held by another window is not busy but
+  unreachable. `claim` asks BlueZ to drop the old link first (`ble.ts:releaseLink`).
+  What the adapter does *not* do is make that exclusive: with one window already
+  holding the buddy, a second one's `Connect` was answered with success on the same
+  ACL, the first window saw no drop at all, and both of their `status` requests were
+  served -- by two interleaved replies, which is what a `non-JSON from device` warning
+  is. Two sessions on one link is not a fight someone loses; it is a buddy whose
+  answers nobody can read. So nothing here is enforced by the radio: the board below is
+  the only arbiter, and a claim without checking it is a claim on your own session's
+  data.
 * **A drop nobody asked for is chased back.** A reset, a flash, a battery swapped, a
   walk out of range: the link dies and no human decided anything, so waiting for Enter
   asks you to fix something you did not do. The bridge takes the buddy back by itself:
-  first try 12s after the drop, then doubling to a 20s cap, for 2 minutes
+  first try 2s after the drop, then doubling to a 20s cap, for 2 minutes
   (`PI_BUDDY_RECLAIM`; `0` never chases), and the status line reads `reconnecting…`
-  while it runs. Measured on hardware: forced drop, link back in 11s, nobody touched
+  while it runs. Measured on hardware: forced drop, link back in 6s, nobody touched
   anything. A chase is not free, though -- it may only spend what the human last gave
   it, which is the next bullet.
+* **A session that is dialing says so, because the radio will not.** A claim is
+  `disconnect whoever holds it` and then dial, and for those seconds the buddy is
+  advertising, attached to nobody, and looks free to everyone -- so the chase above and
+  the Enter below collide on it. The board carries a second fact for exactly that:
+
+  ```bash
+  # $BOARD/CLAIM: mtime = when this session started dialing, removed when it stops
+  stat -c %Y "$BOARD/CLAIM"   # younger than 25s, from a live pid, is a dial in progress
+  ```
+
+  It is written by the transport, not by the human's keystroke, because a reconnect
+  after a drop is a claim too and is the one nobody is watching. It is not part of
+  `check()` and never refuses permission -- it is measured in seconds, and a thing that
+  retries would outrank a keystroke forever. The answer it gets is "wait", and the wait
+  ends when the dial ends: which is why the first chase could come down from a guessed
+  12s to a 2s one, and why a two-window collision is now a two-second pause instead of
+  a fight. A marker whose writer died stops being a marker by subtraction, same as
+  everything else on this board.
 * **Who may claim the buddy is a directory, not a guess.** The board is
   `$PI_BUDDY_CLAIM_DIR` (`/tmp/pi-buddy-claims` by default) holding one empty file per
   session pid:
@@ -178,12 +202,12 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   read "free" both claim -- each claim dropping the other's link, each drop re-arming
   the other's chase. Measured between two windows on one machine: nine hand-overs in
   56s, held 3s, stolen, repeat, both sides logging `buddy back after 11s` and neither
-  able to see that it is the one being stolen from. A claim is `release_link` and then
-  connect, 4-6s here, and it is exactly those seconds the other window looks in. No
-  delay is safe to guess, and a longer first wait only moves the collision. The board
-  is the question the radio cannot answer, asked somewhere it can be answered.
-  Checking it before claiming is what turns nine exchanges into one: the window the
-  human left stands down, logs which pid beat it, and stops.
+  able to see that it is the one being stolen from. No delay is safe to guess, and a
+  longer first wait only moves the collision. The board is the question the radio cannot
+  answer, asked somewhere it can be answered: the stamps say who the human last typed
+  at, and `$BOARD/CLAIM` says who is halfway to the device right now. Checking them
+  before claiming is what turns nine exchanges into one: the window the human left
+  stands down, logs which pid beat it, and stops.
 * **An approval outranks the board, and masks it.** A tool call blocked on an answer is
   worth interrupting another window for, so it stamps the board and claims -- and then
   writes `$BOARD/APPROVAL`, which is not a stamp. A stamp says who the human left last;

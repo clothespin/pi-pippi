@@ -128,10 +128,16 @@ export interface BridgeConfig {
    */
   reclaimMs: number;
   /**
-   * Pause before the first auto-reclaim. Two reasons it is not small: the buddy
-   * is still in its bootloader for the first seconds after a reset, and another
-   * window's claim takes 4-6s to land (release_link, then connect), so a hasty
-   * scan sees a buddy that is merely mid-claim and takes it off them.
+   * Pause before the first auto-reclaim.
+   *
+   * Two seconds, which used to be twelve. The long wait was not politeness toward the
+   * buddy, it was a guess: another window's claim takes 4-6s to land (disconnect the
+   * holder, then dial), during which the device is advertising and looks free, so a
+   * hasty scan used to take it off them and start a fight. The board now says when a
+   * dial is in progress (claims.ts), which turns "wait longer than the worst claim"
+   * into "wait for the thing that is actually happening" -- and this number is what is
+   * left over: the gap between a link dying here and a rival's marker appearing there,
+   * which is one scheduler tick plus one radio round trip, not six seconds.
    */
   reclaimFirstMs: number;
   /**
@@ -165,7 +171,7 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   claimBudgetMs: 10_000,
   claimPreDelayMs: 250,
   reclaimMs: 120_000,
-  reclaimFirstMs: 12_000,
+  reclaimFirstMs: 2_000,
 };
 
 export interface ApprovalRequest {
@@ -202,6 +208,8 @@ const CLAIM_COOLDOWN_MS = 15_000;
 const RECLAIM_MAX_DELAY_MS = 20_000;
 /** How long to listen for advertisements before deciding the buddy is not there. */
 const RECLAIM_SCAN_MS = 2_500;
+/** How often a chase re-reads the board while a rival's dial is in progress. */
+const RIVAL_CLAIM_POLL_MS = 500;
 
 /** `approvalTimeoutMs: 0` means the prompt waits forever, so the mask cannot expire
  * with it: a crashed question would take the buddy out of circulation. */
@@ -340,6 +348,8 @@ export class BuddyBridge {
   private reclaim?: { deadline: number; delay: number; startedAt: number };
   private reclaimTimer?: ReturnType<typeof setTimeout>;
   private reclaimScanning = false;
+  /** Sooner or later a rival's dial is news worth one line, and only one. */
+  private reclaimRivalLogged = false;
   /**
    * Set when this window is not the one the human is using: another process
    * stamped the claim board more recently, which is a decision made in a window
@@ -545,6 +555,13 @@ export class BuddyBridge {
    * retries on its own: if it did, N open sessions would each reconnect the moment
    * the pet dropped, which is worse than not connected because it makes the
    * adapter unusable for all of them.
+   */
+  /**
+   * The one route by which this session reaches for the radio -- which is why the dial
+   * is announced by the transport rather than here (see `touchClaim` in claims.ts): a
+   * reconnect after a drop goes through it too, with no human and no bridge policy in
+   * the loop, and an unannounced claim is precisely the one another window needed to
+   * see coming.
    */
   async connect(): Promise<void> {
     if (!this.enabled || !this.sessionOpen) return;
@@ -1029,13 +1046,13 @@ export class BuddyBridge {
     this.scheduleReclaim();
   }
 
-  private scheduleReclaim(): void {
+  private scheduleReclaim(delayMs?: number): void {
     if (!this.reclaim) return;
     clearTimeout(this.reclaimTimer);
     this.reclaimTimer = setTimeout(() => {
       this.reclaimTimer = undefined;
       void this.reclaimOnce();
-    }, this.reclaim.delay);
+    }, delayMs ?? this.reclaim.delay);
     this.reclaimTimer.unref?.();
   }
 
@@ -1054,6 +1071,19 @@ export class BuddyBridge {
     // a buddy that fell over. A chase that ignores it is a claim, and a claim is a
     // disconnect on whoever has the link.
     if (!this.boardAllowsClaim()) return this.endReclaim();
+    // A rival's dial is not a missed attempt, so it does not spend one: the buddy is
+    // free because somebody in another window is in the middle of taking it, and the
+    // two seconds here are that dial's remaining time rather than another scan.
+    const rival = this.board.claimInFlight();
+    if (rival !== undefined) {
+      if (!this.reclaimRivalLogged) {
+        this.reclaimRivalLogged = true;
+        this.events.onLog?.("info", `pid ${rival.pid} is claiming the buddy; waiting for it`);
+      }
+      this.scheduleReclaim(RIVAL_CLAIM_POLL_MS);
+      return;
+    }
+    this.reclaimRivalLogged = false;
     if (Date.now() >= cycle.deadline) {
       this.endReclaim();
       this.events.onLog?.(
@@ -1102,6 +1132,7 @@ export class BuddyBridge {
     clearTimeout(this.reclaimTimer);
     this.reclaimTimer = undefined;
     this.reclaim = undefined;
+    this.reclaimRivalLogged = false;
   }
 
   /** Called from the link-up edge: the chase is over, and it worked. */
