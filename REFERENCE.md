@@ -79,6 +79,8 @@ keepalive every 10 seconds:
   "tokens": 184502,
   "tokens_today": 31200,
   "ctx": 63,
+  "prefill": 812,
+  "decode": 47,
   "prompt": {
     "id": "req_abc123",
     "tool": "Bash",
@@ -97,6 +99,8 @@ keepalive every 10 seconds:
 | `tokens`       | Cumulative output tokens since the bridge started                                 |
 | `tokens_today` | Output tokens since local midnight (persisted, survives restart)                  |
 | `ctx`          | Optional. Context window in use, 0-100. Omitted when unknown — see below          |
+| `prefill`      | Optional. Prompt tokens/second, measured by the bridge                            |
+| `decode`       | Optional. Output tokens/second, measured by the bridge                            |
 | `prompt`       | Only present when a permission decision is needed. The `id` is what you echo back |
 
 A few useful derived signals: `running > 0` means at least one session is

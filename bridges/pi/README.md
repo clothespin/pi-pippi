@@ -166,6 +166,15 @@ bunx tsc --noEmit --strict --target ES2022 --module nodenext \
   every boot otherwise. `/buddy forget` unpairs.
 - **Daily token counter counts output tokens only**, since that is what pi
   reports per assistant message.
+- **Throughput is timed by the bridge, not the provider.** The pet's
+  `prefill` and `decode` rows are token counts divided by the bridge's own
+  clock: prefill is every prompt token (cache reads included) over
+  time-to-first-token from `message_start`, decode is output tokens over the
+  streaming window. So prefill includes request setup and whatever the provider
+  queues before the first token — it is the wait you feel, not a tokenizer
+  benchmark. Rates are a mean of the last five responses, windows under 50ms
+  are refused as noise, and nothing is sent until one response has been timed
+  (the rows read `n/a` until then, never 0/s).
 - **Headless pi** (`-p`, `--mode json`) still drives the pet, including
   snapshots and `running`/`waiting` state, but there is no terminal dialog to
   race, so gated calls wait for the device or the timeout.

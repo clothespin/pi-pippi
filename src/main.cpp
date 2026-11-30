@@ -1038,6 +1038,21 @@ static void drawPetStats(const Palette& p) {
   };
   tokFmt("tokens   ", stats().tokens, ry + 3 * RPITCH);
   tokFmt("today    ", tama.tokensToday, ry + 4 * RPITCH);
+
+  // Throughput, measured by the bridge from the model's own stream. Kept off
+  // the lifetime counters above: those never go down, these are a live rate and
+  // read as "right now" -- which is the point of glancing at them.
+  auto rateRow = [&](const char* label, uint16_t tps, int yPx) {
+    spr.setCursor(RX, yPx);
+    // "n/a" until something has actually been timed. Printing 0/s would describe
+    // a model that is running and slow, which is the opposite of unmeasured.
+    if (tps == 0) spr.printf("%sn/a", label);
+    else spr.printf("%s%u/s", label, (unsigned)tps);
+  };
+  if (ry + 6 * RPITCH + 8 <= H) {
+    rateRow("prefill  ", tama.prefillTps, ry + 5 * RPITCH);
+    rateRow("decode   ", tama.decodeTps,  ry + 6 * RPITCH);
+  }
 }
 
 static void drawPetHowTo(const Palette& p) {

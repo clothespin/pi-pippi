@@ -532,3 +532,103 @@ test("explicit config wins over persisted state; persisted fills the rest", asyn
   assert.equal(inherit.config.approvals, "off", "with nothing explicit, the saved policy applies");
   await inherit.stop();
 });
+
+// --- throughput: prefill / decode speeds -----------------------------------
+//
+// The bridge owns these numbers because pi reports token counts and no clock,
+// which makes the arithmetic below the whole test: divide tokens by the time
+// between the marks. The clock is mocked rather than slept on so the expected
+// values are exact and the test costs no wall time.
+
+const EPOCH = Date.UTC(2026, 0, 1, 12, 0, 0);
+
+test("prefill is prompt tokens over time-to-first-token, decode is output over streaming time", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  // Not 0: the bridge uses 0 to mean "this mark was never made".
+  t.mock.timers.setTime(EPOCH);
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+
+  bridge.noteResponseStart();
+  t.mock.timers.tick(500); // 500ms to the first token
+  bridge.noteFirstToken();
+  t.mock.timers.tick(1000); // 1000ms of streaming
+  bridge.noteResponseSpeed({ input: 400, cacheRead: 600, cacheWrite: 0, output: 100 });
+
+  const snapshot = bridge.buildSnapshot();
+  assert.equal(snapshot.prefill, 2000, "1000 prompt tokens / 0.5s");
+  assert.equal(snapshot.decode, 100, "100 output tokens / 1s");
+});
+
+test("cached prompt tokens count as prefill work", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.timers.setTime(EPOCH);
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+
+  bridge.noteResponseStart();
+  t.mock.timers.tick(250);
+  bridge.noteFirstToken();
+  t.mock.timers.tick(100);
+  bridge.noteResponseSpeed({ input: 100, cacheRead: 900, cacheWrite: 0, output: 10 });
+  // 1000 tokens, not 100: a cache hit is read, not skipped.
+  assert.equal(bridge.buildSnapshot().prefill, 4000);
+});
+
+test("speeds are a rolling mean, not the last response", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.timers.setTime(EPOCH);
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+
+  const respond = (outputTokens: number, streamMs: number): void => {
+    bridge.noteResponseStart();
+    t.mock.timers.tick(100);
+    bridge.noteFirstToken();
+    t.mock.timers.tick(streamMs);
+    bridge.noteResponseSpeed({ input: 0, output: outputTokens });
+  };
+  // Six responses of 50 tokens over 100, 200, 300, 400, 500 and 1000ms:
+  // 500, 250, 166.7, 125, 100 and 50 t/s. The window holds five, so the first
+  // is gone and the mean is of what remains -- which is the point of a window.
+  respond(50, 100);
+  respond(50, 200);
+  respond(50, 300);
+  respond(50, 400);
+  respond(50, 500);
+  respond(50, 1000);
+  const snapshot = bridge.buildSnapshot();
+  assert.equal(snapshot.decode, 138, "mean of (250+166.7+125+100+50)/5, not the 50 t/s of the last one");
+});
+
+test("unmeasured speeds are absent, and so are windows too short to mean anything", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.timers.setTime(EPOCH);
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  assert.equal("prefill" in bridge.buildSnapshot(), false, "nothing timed yet: the pet draws n/a");
+  assert.equal("decode" in bridge.buildSnapshot(), false);
+
+  // 20ms of prefill is request setup, not model throughput: the division would
+  // print a confident number derived from almost nothing.
+  bridge.noteResponseStart();
+  t.mock.timers.tick(20);
+  bridge.noteFirstToken();
+  t.mock.timers.tick(20);
+  bridge.noteResponseSpeed({ input: 1000, output: 1000 });
+  assert.equal("prefill" in bridge.buildSnapshot(), false, "sub-50ms windows are refused");
+  assert.equal("decode" in bridge.buildSnapshot(), false);
+
+  // A response that streamed no output has no decode rate either.
+  bridge.noteResponseStart();
+  t.mock.timers.tick(100);
+  bridge.noteFirstToken();
+  t.mock.timers.tick(100);
+  bridge.noteResponseSpeed({ input: 500, output: 0 });
+  const snapshot = bridge.buildSnapshot();
+  assert.equal(snapshot.prefill, 5000, "the prefill it can measure is still reported");
+  assert.equal("decode" in snapshot, false);
+});
+
+test("a response never started is never timed", () => {
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  bridge.noteResponseSpeed({ input: 1000, output: 1000 });
+  assert.equal("prefill" in bridge.buildSnapshot(), false);
+  assert.equal("decode" in bridge.buildSnapshot(), false);
+});

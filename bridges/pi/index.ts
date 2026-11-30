@@ -173,14 +173,32 @@ export default function activate(pi: ExtensionAPI): void {
     renderStatus(ctx);
   });
 
+  // Throughput: pi reports token counts but no clock, so the bridge times the
+  // stream itself. message_start is the earliest mark available for a response
+  // and the first content event is the first token; message_end supplies the
+  // token counts to divide by. See BuddyBridge.noteResponseSpeed.
+  pi.on("message_start", async (event) => {
+    if (disabled) return;
+    if ((event.message as { role?: string } | undefined)?.role === "assistant") bridge.noteResponseStart();
+  });
+
+  pi.on("message_update", async (event) => {
+    if (disabled) return;
+    const kind = (event.assistantMessageEvent as { type?: string } | undefined)?.type;
+    if (typeof kind === "string" && /_(start|delta)$/.test(kind)) bridge.noteFirstToken();
+  });
+
   pi.on("message_end", async (event) => {
     // PI_BUDDY_DISABLE means "stay out of the filesystem": without this guard a
     // disabled bridge still rewrites state.json on every assistant message.
     if (disabled) return;
     const message = event.message as unknown as
-      | { role?: string; usage?: { output?: number }; content?: ContentBlockLike[] }
+      | { role?: string; usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }; content?: ContentBlockLike[] }
       | undefined;
     if (message?.role !== "assistant") return;
+    // Close the timing before the token counters so the speed rows and the
+    // token rows reach the device from the same snapshot.
+    bridge.noteResponseSpeed(message.usage ?? {});
     const output = message.usage?.output;
     if (typeof output === "number") bridge.noteAssistantUsage(output);
   });

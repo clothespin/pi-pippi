@@ -16,6 +16,13 @@ struct TamaState {
   // untouched window.
   uint8_t  ctxPct;
   bool     ctxKnown;
+  // Generation speed in tokens/second, from the bridge's own timing of the
+  // model's stream: prefill is the prompt read, decode is the answer written.
+  // Zero means never measured -- the rows print "n/a", because 0/s would be a
+  // number about a machine that is not there at all. Capped on parse so the
+  // widest possible value still fits the stats column on the narrowest panel.
+  uint16_t prefillTps;
+  uint16_t decodeTps;
   uint32_t lastUpdated;
   char     msg[24];
   bool     connected;
@@ -110,6 +117,18 @@ static void _applyJson(const char* line, TamaState* out) {
     out->ctxPct   = (uint8_t)(ctxP > 100 ? 100 : ctxP);
     out->ctxKnown = true;
   }
+  // Optional, like ctx: an older bridge omits the keys and the rows keep the
+  // last reading they were given. 9999 t/s is four digits -- wide for any model
+  // behind this bridge, narrow enough that the row cannot overrun the stats
+  // column on a 240px panel.
+  if (doc["prefill"].is<uint32_t>()) {
+    uint32_t tps = doc["prefill"];
+    out->prefillTps = tps > 9999 ? 9999 : (uint16_t)tps;
+  }
+  if (doc["decode"].is<uint32_t>()) {
+    uint32_t tps = doc["decode"];
+    out->decodeTps = tps > 9999 ? 9999 : (uint16_t)tps;
+  }
   const char* m = doc["msg"];
   if (m) { strncpy(out->msg, m, sizeof(out->msg)-1); out->msg[sizeof(out->msg)-1]=0; }
   JsonArray la = doc["entries"];
@@ -166,6 +185,8 @@ inline void dataPoll(TamaState* out) {
     out->sessionsTotal=s.t; out->sessionsRunning=s.r; out->sessionsWaiting=s.w;
     out->recentlyCompleted=s.c; out->tokensToday=s.tok; out->lastUpdated=now;
     out->ctxKnown = false;   // nothing real to gauge
+    out->prefillTps = 0;     // speeds belong to the session that produced them
+    out->decodeTps  = 0;
     out->connected = true;
     snprintf(out->msg, sizeof(out->msg), "demo: %s", s.n);
     return;
@@ -193,6 +214,8 @@ inline void dataPoll(TamaState* out) {
     out->sessionsTotal=0; out->sessionsRunning=0; out->sessionsWaiting=0;
     out->recentlyCompleted=false; out->lastUpdated=now;
     out->ctxKnown = false;   // no bridge: the gauge must not freeze at a stale fill
+    out->prefillTps = 0;
+    out->decodeTps  = 0;
     strncpy(out->msg, "No Pi connected", sizeof(out->msg)-1);
     out->msg[sizeof(out->msg)-1]=0;
   }

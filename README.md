@@ -256,8 +256,11 @@ The pet's stats page holds the numbers behind that face: mood, how full the
 way to the next level is (`fed`), energy, and the share of the coding agent's
 context window that is spent (`ctx`, which is `n/a` until a bridge reports
 it). Panels wide enough for two columns use them — gauges down the left,
-level and counters down the right — and the 135px StampS3 stacks the same
-rows. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
+level and counters down the right, and under the counters the model's two
+throughputs (`prefill` and `decode`, tokens/second, timed by the bridge
+against its own clock because providers report counts and no time) — and the
+135px StampS3 stacks the same rows, dropping the two rates when the panel runs
+out of height rather than drawing them off the bottom. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
 two boards read alike.
 
 ## Project layout

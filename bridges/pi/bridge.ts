@@ -185,6 +185,30 @@ export class BuddyBridge {
   private lastSnapshotAt = 0;
   private lastStatus?: DeviceStatus;
   private unsubscribe?: () => void;
+
+  /**
+   * Streaming timings for the assistant response currently in flight. Zero
+   * means the mark has not been made: a response that never started cannot be
+   * timed, and one that produced no tokens has no decode rate.
+   */
+  private responseStartMs = 0;
+  private firstTokenMs = 0;
+  /**
+   * Rolling means of the last SPEED_WINDOW samples, tokens/second. A mean and
+   * not the last sample because these numbers land on a 6px font next to
+   * counters that never move — a reading that jumps 3x between tool calls reads
+   * as a glitch rather than a measurement.
+   */
+  private prefillSamples: number[] = [];
+  private decodeSamples: number[] = [];
+  private static readonly SPEED_WINDOW = 5;
+  /**
+   * Sub-50ms windows are dominated by request setup, not by the model. The
+   * division is still honest arithmetic, but the number it prints is noise, so
+   * the sample is dropped instead.
+   */
+  private static readonly MIN_TIMED_MS = 50;
+
   /** Edge detection on the transport's connected flag, so a one-shot burst runs once per link-up. */
   private linkUp = false;
 
@@ -359,6 +383,71 @@ export class BuddyBridge {
     this.markDirty();
   }
 
+  /**
+   * Timing marks for one assistant response. The bridge measures speed itself
+   * because providers report token counts but no clock: `prefill` is prompt
+   * tokens over time-to-first-token, `decode` is output tokens over streaming
+   * time. Measured from the message stream, so prefill includes whatever the
+   * provider spends before the first token (queueing and cache reads) — it is
+   * the latency you wait through, which is the number worth glancing at.
+   */
+  noteResponseStart(): void {
+    this.responseStartMs = Date.now();
+    this.firstTokenMs = 0;
+  }
+
+  /** First content delta. Later deltas are ignored; only this one is the mark. */
+  noteFirstToken(): void {
+    if (!this.responseStartMs || this.firstTokenMs) return;
+    this.firstTokenMs = Date.now();
+  }
+
+  noteResponseSpeed(usage: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }): void {
+    const started = this.responseStartMs;
+    const first = this.firstTokenMs;
+    if (!started || !first || first < started) return;
+    const now = Date.now();
+
+    const counted = (value: number | undefined): number =>
+      Number.isFinite(value) && (value as number) > 0 ? (value as number) : 0;
+    // Every prompt token the model had to read, cache hits included: a cached
+    // prompt is still processed, and leaving it out would report a slower
+    // prefill on exactly the requests that were cheapest.
+    const prompt = counted(usage.input) + counted(usage.cacheRead) + counted(usage.cacheWrite);
+    const prefillWindow = first - started;
+    let sampled = this.pushSample(this.prefillSamples, prompt, prefillWindow);
+
+    const output = counted(usage.output);
+    sampled = this.pushSample(this.decodeSamples, output, now - first) || sampled;
+
+    this.responseStartMs = 0;
+    this.firstTokenMs = 0;
+    if (sampled) this.markDirty();
+  }
+
+  /**
+   * Add one rate to a rolling window: `tokens` produced in `windowMs`.
+   * A rate that needs no division is a rate that had nothing in it, and a
+   * window too short to hold is request setup rather than the model -- either
+   * way the arithmetic would print noise, so the sample is refused and the
+   * caller is told nothing changed. That keeps meanRate a plain mean, with no
+   * poison-sample guard needed there too.
+   */
+  private pushSample(samples: number[], tokens: number, windowMs: number): boolean {
+    if (!(tokens > 0) || !(windowMs >= BuddyBridge.MIN_TIMED_MS)) return false;
+    const rate = tokens / (windowMs / 1000);
+    if (!Number.isFinite(rate) || rate <= 0) return false;
+    samples.push(rate);
+    if (samples.length > BuddyBridge.SPEED_WINDOW) samples.shift();
+    return true;
+  }
+
+  /** Mean of a sample window, or undefined when nothing has been timed yet. */
+  private meanRate(samples: number[]): number | undefined {
+    if (!samples.length) return undefined;
+    return samples.reduce((sum, n) => sum + n, 0) / samples.length;
+  }
+
   noteAssistantUsage(outputTokens: number): void {
     if (!Number.isFinite(outputTokens) || outputTokens <= 0) return;
     this.rolloverDay();
@@ -417,6 +506,8 @@ export class BuddyBridge {
       tokens: this.tokensTotal,
       tokens_today: this.tokensToday,
       ctx: this.readContextUsage(),
+      prefill: this.meanRate(this.prefillSamples),
+      decode: this.meanRate(this.decodeSamples),
       prompt,
     });
   }

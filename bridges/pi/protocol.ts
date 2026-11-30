@@ -56,6 +56,15 @@ export interface Snapshot {
    * empty bar, so a fresh session and an unreported one stay distinguishable.
    */
   ctx?: number;
+  /**
+   * Generation speed, tokens per second, measured by the bridge:
+   * `prefill` is prompt tokens divided by time-to-first-token, `decode` is
+   * output tokens divided by streaming time. Both are rolling means over the
+   * last few responses (see BuddyBridge.noteResponseSpeed). Omitted until a
+   * response has been timed, so the pet draws "n/a" rather than 0/s.
+   */
+  prefill?: number;
+  decode?: number;
   prompt?: Prompt;
 }
 
@@ -119,6 +128,17 @@ export function oneLine(value: string): string {
   return value.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
 }
 
+/**
+ * Tokens/second for the pet's speed rows: finite, positive, rounded. Zero and
+ * negative become undefined rather than 0, because "never measured" and "infinitely
+ * slow" must not render the same way. The ceiling is not a claim about hardware;
+ * it keeps a nonsense sample inside the field width the device reserves.
+ */
+function rateOrUndefined(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.min(99_999, Math.round(value));
+}
+
 /** Normalise a snapshot so every field respects a device budget. */
 export function clampSnapshot(snapshot: Snapshot): Snapshot {
   const clamped: Snapshot = {
@@ -138,6 +158,15 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
   if (snapshot.ctx !== undefined && Number.isFinite(snapshot.ctx)) {
     clamped.ctx = Math.max(0, Math.min(100, Math.round(snapshot.ctx)));
   }
+  // Tokens/second as integers, and only when there is a rate to report: a key
+  // holding undefined would reach the pet as "present" and draw 0/s where the
+  // device wants to show "n/a". The ceiling is absurdly generous on purpose --
+  // it exists so a nonsense rate cannot blow the firmware's field width, not to
+  // describe real hardware.
+  const prefill = rateOrUndefined(snapshot.prefill);
+  if (prefill !== undefined) clamped.prefill = prefill;
+  const decode = rateOrUndefined(snapshot.decode);
+  if (decode !== undefined) clamped.decode = decode;
   if (snapshot.prompt) {
     clamped.prompt = {
       id: truncateBytes(snapshot.prompt.id, MAX_PROMPT_ID_BYTES),

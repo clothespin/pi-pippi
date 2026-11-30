@@ -164,3 +164,48 @@ test("prompt hint budget matches the firmware's char[44]", () => {
   const clamped = clampSnapshot({ ...base, prompt: { id: "a", tool: "Bash", hint: "h".repeat(100) } });
   assert.equal(byteLength(clamped.prompt!.hint), MAX_PROMPT_HINT_BYTES);
 });
+
+// --- throughput rows: prefill / decode --------------------------------------
+
+test("speeds survive the encoder as whole numbers", () => {
+  const parsed = JSON.parse(encodeSnapshot({ ...base, prefill: 2048.7, decode: 91.2 })) as {
+    prefill?: number;
+    decode?: number;
+  };
+  assert.equal(parsed.prefill, 2049);
+  assert.equal(parsed.decode, 91);
+});
+
+test("an unmeasured speed is absent from the line, not zero", () => {
+  // The firmware reads an absent field as 0 and prints "n/a". A literal 0 in
+  // the JSON would mean the same thing on the screen but not in reasoning: it
+  // would say the model ran at zero tokens a second.
+  for (const value of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const snapshot = clampSnapshot({ ...base, prefill: value, decode: value });
+    assert.equal("prefill" in snapshot, false, `${String(value)} must not become a rate`);
+    assert.equal("decode" in snapshot, false);
+    assert.equal("prefill" in JSON.parse(encodeSnapshot(snapshot)), false);
+  }
+});
+
+test("an absurd rate is bounded to what the firmware field can hold", () => {
+  const clamped = clampSnapshot({ ...base, prefill: 1e12, decode: 99_999.4 });
+  assert.equal(clamped.prefill, 99_999);
+  assert.equal(clamped.decode, 99_999);
+});
+
+test("two more rows still fits the firmware's line buffer", () => {
+  // data.h parses a capped-length line; a snapshot that overflowed it would be
+  // silently dropped and the pet would look frozen.
+  const line = encodeSnapshot({
+    ...base,
+    prefill: 12345,
+    decode: 678,
+    msg: "generating",
+    entries: ["one", "two", "three", "four", "five"],
+  });
+  assert.ok(
+    byteLength(line) <= MAX_LINE_BYTES,
+    `${byteLength(line)} bytes exceeds the ${MAX_LINE_BYTES} byte buffer`,
+  );
+});
