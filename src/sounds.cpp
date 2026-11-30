@@ -48,7 +48,15 @@ uint32_t resident = 0;
 // 128 is four times the default amplitude, +12dB. The law is quadratic, so the
 // next step up from here is 181 (+6dB), not 256; if a pack ever ships hot enough
 // to wince, that is the number to move and not the pack.
-constexpr uint8_t MASTER_VOLUME = 128;
+//
+// 90 after listening to it on a desk: a Core2 driven to 128 is not a
+// notification, it is an announcement. The speaker task squares the raw 0-255
+// byte (Speaker_Class.inl: magnification * _master_volume * _master_volume), so
+// halving the amplitude from 128 is 128/√2 = 90 -- a 6dB step, which is about
+// half as loud to a person. Moving along this curve rather than re-rendering a
+// quieter pack is also what keeps the fallback tones and the samples in the same
+// balance, since both go through the same master.
+constexpr uint8_t MASTER_VOLUME = 90;
 
 // Tones get a channel of their own, at the volume that leaves them exactly where
 // they always were: the old loudness was master 64 x channel 255, and holding

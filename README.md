@@ -244,13 +244,17 @@ executed.
 
 `tools/prep_sounds.py --map <map>.json <pack>` fills that folder, and it is not
 optional plumbing: it converts to the one format M5Unified's `playWav` accepts
-(uncompressed PCM, 8-16 bit) and checks every file against that library's own
-header rules before the pack is flashed, because the two ways stock sound files
-fail are both silent failures on the device -- ADPCM is rejected outright, and a
-`LIST`/`INFO` block sitting ahead of `data` moves the first sub-chunk out of the
-position `playWav` starts walking from. It also loudness-normalises, since any
-collection of found sounds spans tens of dB and that is the difference between an
-inaudible cue and a wince at 3am.
+(PCM, 8-16 bit, mono or stereo) and checks every file against that library's own
+header rules before the pack is flashed. Both ways stock sound files fail are
+silent on the device. ADPCM is rejected outright, which most system sounds are.
+And the parser only accepts `WAVEfmt ` at byte 8 -- a file that leads with a
+metadata list never gets as far as being parsed. Once parsing, it walks
+sub-chunks by their declared sizes to find `data`, so a lying size wanders off
+the end of the header and the file is refused: the tool therefore writes
+canonical headers and asserts it did, rather than trusting an encoder to have
+been well-behaved. It also loudness-normalises, since any collection of found
+sounds spans tens of dB and that is the difference between an inaudible cue and
+a wince at 3am.
 
 Which recording answers to which event is a character's decision and not the
 tool's, so it ships no mapping of its own. You write the pairings as JSON and keep

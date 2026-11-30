@@ -34,8 +34,12 @@ Why re-encoding is not optional:
   * M5Unified's playWav() refuses anything but audiofmt==1 (uncompressed PCM,
     8..16 bit, 1..2 channels). A great many stock system sounds are IMA ADPCM,
     which would then fail on the device and not until it is worn.
-  * The same check rejects a header whose first sub-chunk is not at byte 36, so
-    metadata (ffmpeg's LIST/INFO block) has to go.
+  * The same check rejects anything before "fmt " at byte 8, so a file that puts
+    a metadata list first is out. Beyond that the tool insists `data` sits at byte
+    36: playWav does walk sub-chunks looking for it, but the walk trusts each
+    chunk's declared size, and one dishonest size wanders off the end of the
+    header and returns false. Stripping metadata and then checking the result is
+    the header the tool believes it wrote costs nothing and removes the question.
   * Source levels in any collection of found sounds span tens of dB, which on a
     small speaker means some events are inaudible and others are winces; they are
     loudness-normalised to a common level.
