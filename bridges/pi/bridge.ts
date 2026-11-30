@@ -1342,22 +1342,6 @@ export class BuddyBridge {
     });
   }
 
-  /**
-   * Hold the board while a prompt is on the screen.
-   *
-   * A prompt is the one thing in this protocol that a session cannot afford to lose
-   * mid-flight: a tool call is parked, the human is reading the question, and a
-   * claim from elsewhere does not just move the pet -- it moves the question, which
-   * comes back here as "unavailable" and the tool waits on a terminal the human was
-   * not looking at. So the stamp is refreshed, not just laid down once: the first
-   * one was made before the claim, and a prompt can sit open for the whole approval
-   * timeout, during which any number of chases ask the board who is newest.
-   *
-   * The interval only has to stay inside the other window's grace -- a chase waits
-   * twice as long as a claim takes before it looks -- so two seconds is not a poll so
-   * much as it is a refusal to be outranked by a clock tick.
-   */
-
   private rejectActivePrompt(outcome: ApprovalOutcome): void {
     this.activePrompt?.resolve(outcome);
     this.activePrompt = undefined;

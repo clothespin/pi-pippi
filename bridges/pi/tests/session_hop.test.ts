@@ -37,6 +37,17 @@ class HopTransport implements BridgeTransport {
   /** What a scan sees. A buddy a window is holding has stopped advertising. */
   advertising = true;
   scans = 0;
+  /**
+   * The buddy is gone but BlueZ has not noticed: every write goes to a socket with
+   * nothing behind it. `bluetoothctl power off`, a battery that died, a pet walked
+   * out of the world -- the session still says attached, and the only evidence is
+   * that the write came back failing. Mirrors the worker, which reports the gap once
+   * rather than once per frame.
+   */
+  deadLink = false;
+  reportedGap = false;
+  /** How long the worker takes to notice. 0 reports in the same tick as the write. */
+  gapDelayMs = 0;
 
   private listeners = new Set<(event: TransportEvent) => void>();
 
@@ -66,6 +77,18 @@ class HopTransport implements BridgeTransport {
   }
 
   write(line: string): void {
+    if (this.deadLink) {
+      if (this.reportedGap) return;
+      this.reportedGap = true;
+      setTimeout(() => {
+        this.setState({
+          connected: false,
+          address: "FA:KE:11:22:33:44",
+          error: "write dropped: not connected",
+        });
+      }, this.gapDelayMs);
+      return;
+    }
     this.sent.push(JSON.parse(line) as Record<string, any>);
   }
 
@@ -661,6 +684,55 @@ test("a question on the screen outranks a keystroke somewhere else", async () =>
   assert.equal(goneBoard.maskHeld(), undefined, "a dead claim does not keep its mask");
   await bridge.stop();
   await goneBridge.stop();
+});
+
+test("a question asked into a buddy that has stopped existing comes back", async () => {
+  // The battery died. BlueZ did not hear about it, so the session is attached to an
+  // ACL with nothing behind it, and it has just parked a tool call on a question that
+  // nobody will ever read off a black screen. Without a report this waits out the whole
+  // approval timeout -- 60s of a grounded buddy, a masked board, and a human in another
+  // room -- and then blocks the call as a *timeout*, which reads as an unanswered
+  // question rather than an undeliverable one.
+  const transport = new HopTransport();
+  const here = window();
+  const logs: string[] = [];
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+    onLog: (_level, message) => logs.push(message),
+  });
+  await bridge.start({
+    claimBoard: here,
+    device: DEVICE,
+    approvals: "all",
+    approvalTimeoutMs: 60_000, // nothing in this test may be decided by the clock
+    claimBudgetMs: 50,
+    reclaimMs: 0,
+    minSnapshotGapMs: 0,
+  });
+  bridge.noteUserInput();
+  await settle();
+  assert.equal(bridge.connected, true, "attached, as far as BlueZ is concerned");
+
+  const other = window();
+  other.touch();
+  transport.deadLink = true;
+  transport.gapDelayMs = 25; // the radio does not fail on the same tick it is asked
+
+  const started = Date.now();
+  const asking = bridge.requestApproval({
+    id: "p1",
+    tool: "bash",
+    hint: "rm -rf /tmp/x",
+    localPrompt: async () => null, // no terminal: the caller must get an answer, not a wait
+  });
+  await settle(10);
+  assert.notEqual(here.maskHeld(), undefined, "the question was asked, as far as anyone knows");
+  const outcome = await asking;
+  const elapsed = Date.now() - started;
+
+  assert.equal(outcome, "unavailable", "undeliverable, which is not the same as unanswered");
+  assert.ok(elapsed < 2_000, `took ${elapsed}ms to notice the buddy was gone`);
+  assert.equal(here.maskHeld(), undefined, "a question that was never seen masks nothing");
+  assert.equal(transport.sent.some((f) => f.prompt?.tool === "bash"), false, "nothing was drawn");
 });
 
 test("an approval takes the buddy from another session", async () => {
