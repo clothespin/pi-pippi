@@ -233,8 +233,10 @@ The whole folder must fit under 1.8MB —
 See `characters/bufo/` for a working example.
 
 If you're iterating on a character and would rather skip the BLE round-trip,
-`tools/flash_character.py characters/bufo` stages it into `data/` and runs
-`pio run -t uploadfs` directly over USB.
+`tools/flash_character.py -e m5stack-core2 characters/bufo` stages it into
+`data/` and runs `pio run -t uploadfs` directly over USB. The `-e` is required
+while the project defines more than one board: a filesystem image carries no
+chip check, so the tool refuses to guess which one is on the cable.
 
 ## The seven states
 
