@@ -432,6 +432,11 @@ export default function activate(pi: ExtensionAPI): void {
       `Pet: level ${status?.stats?.lvl ?? "?"}, approved ${status?.stats?.appr ?? 0}, denied ${status?.stats?.deny ?? 0}`,
       `Approvals: ${bridge.config.approvals}, timeout ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s → ${onTimeoutAllow ? "allow" : "block"}`,
       `Tokens: ${snapshot.tokens} this session, ${snapshot.tokens_today} today`,
+      // Same number the pet's "ctx" gauge draws, so a terminal can confirm the
+      // gauge is being fed. "unknown" matches the device's n/a: pi has no
+      // window size before the first response, and reports usage as unknown
+      // right after a compaction.
+      `Context: ${snapshot.ctx === undefined ? "unknown (no window reported)" : `${snapshot.ctx}%`}`,
       `Snapshot: total ${snapshot.total} running ${snapshot.running} waiting ${snapshot.waiting} msg "${snapshot.msg}"`,
     ];
     if (lastError) lines.push(`Last error: ${lastError}`);
