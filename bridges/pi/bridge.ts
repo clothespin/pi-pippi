@@ -90,6 +90,13 @@ export interface BridgeConfig {
    * from another pi process before asking in the terminal instead.
    */
   claimBudgetMs: number;
+  /**
+   * Short label for this session, sent with a pending permission prompt so the
+   * device can show which pi window is asking. Deliberately not persisted: a tag
+   * that followed you into every window would read the same everywhere and tell
+   * you nothing.
+   */
+  tag?: string;
 }
 
 export const DEFAULT_CONFIG: BridgeConfig = {
@@ -397,6 +404,16 @@ export class BuddyBridge {
 
   // ------------------------------------------------------------ session model
 
+  /**
+   * Relabel this session on the device's approval line. Marking dirty is the
+   * whole point of the method: somebody retags because they are about to look at
+   * the pet, and a tag that appeared only at the next keepalive would look broken.
+   */
+  setTag(tag: string | undefined): void {
+    this.config.tag = tag;
+    this.markDirty();
+  }
+
   noteSession(reason: string): void {
     this.sessionOpen = true;
     this.pushEntry(`session ${reason}`);
@@ -569,6 +586,7 @@ export class BuddyBridge {
           id: this.activePrompt.id,
           tool: this.activePrompt.tool,
           hint: this.activePrompt.hint,
+          tag: this.config.tag,
         }
       : undefined;
     return clampSnapshot({

@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import type { PersistedState, StateStore } from "./bridge.ts";
+import { sanitizeTag } from "./protocol.ts";
 
 export function defaultStateDir(): string {
   const base =
@@ -72,4 +73,16 @@ export function guessOwner(): string | undefined {
   }
   const user = process.env.USER ?? process.env.USERNAME ?? os.userInfo?.().username;
   return user ? user.replace(/^\/?home\/?/, "").split(/[\\/]/).pop() : undefined;
+}
+
+/**
+ * Which pi window this is, as the pet can spell it: the working directory's
+ * name, since that is what a person running several windows thinks in. Two
+ * windows open in the same project get the same tag, which is honest -- the wire
+ * has nothing better to say about them -- and PI_BUDDY_TAG / `/buddy tag <name>`
+ * is how you tell them apart. Falls back to "pi" for a directory the device font
+ * cannot draw (/ or a CJK path).
+ */
+export function guessSessionTag(): string {
+  return sanitizeTag(process.env.PI_BUDDY_TAG ?? path.basename(process.cwd())) || "pi";
 }

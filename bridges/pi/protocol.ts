@@ -9,6 +9,7 @@
  *   src/data.h:19   char promptId[40]         -> 39 bytes
  *   src/data.h:20   char promptTool[20]       -> 19 bytes
  *   src/data.h:21   char promptHint[44]       -> 43 bytes
+ *   src/data.h:27   char promptTag[8]         -> 7 bytes, ASCII
  *   src/data.h:145  _LineBuf<1024>            -> a longer line is truncated
  *                                                by the device and the
  *                                                truncated JSON fails to
@@ -36,6 +37,12 @@ export const MAX_ENTRY_BYTES = 91;
 export const MAX_PROMPT_ID_BYTES = 39;
 export const MAX_PROMPT_TOOL_BYTES = 19;
 export const MAX_PROMPT_HINT_BYTES = 43;
+/**
+ * Which pi session is asking, shown beside "approve? 12s" on the approval line.
+ * Seven because that is what is left on a 240px panel once the timer is drawn,
+ * and it is the device's field (src/data.h promptTag[8]) that decides it.
+ */
+export const MAX_PROMPT_TAG_BYTES = 7;
 
 /** Snapshot the bridge pushes on every change and as a ~10s keepalive. */
 export interface Snapshot {
@@ -72,6 +79,12 @@ export interface Prompt {
   id: string;
   tool: string;
   hint: string;
+  /**
+   * Label for the session that is asking, so a person with several pi windows
+   * open knows whose `rm` they are approving from across the room. Optional:
+   * a bridge that sends none leaves the approval line as it always looked.
+   */
+  tag?: string;
 }
 
 /** One-shot event for a finished turn (Anthropic-style content blocks). */
@@ -121,6 +134,27 @@ export function truncateBytes(value: string, maxBytes: number): string {
     bytes += size;
   }
   return out + ellipsis;
+}
+
+/**
+ * A session tag as the panel can draw it: printable ASCII, at most `maxBytes` of
+ * them. Not truncateBytes -- that appends "…", three UTF-8 bytes the device font
+ * has no glyph for, and a tag is exactly the field that must never render as a
+ * hole. Whitespace joins with a hyphen rather than vanishing, because "two wor"
+ * still reads as two words while "twowo" reads as a typo. Non-ASCII is dropped
+ * rather than transliterated (café -> caf), which is also why character count and
+ * byte count agree here. Returns "" when nothing survives; the caller decides on a
+ * fallback.
+ */
+export function sanitizeTag(value: string, maxBytes = MAX_PROMPT_TAG_BYTES): string {
+  let out = "";
+  for (const char of value.trim().replace(/\s+/g, "-")) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x21 || code > 0x7e) continue;
+    if (out.length + 1 > maxBytes) break;
+    out += char;
+  }
+  return out;
 }
 
 /** Collapse newlines/tabs and trim so a value fits on a 12px OLED line. */
@@ -173,6 +207,10 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
       tool: truncateBytes(oneLine(snapshot.prompt.tool), MAX_PROMPT_TOOL_BYTES),
       hint: truncateBytes(oneLine(snapshot.prompt.hint), MAX_PROMPT_HINT_BYTES),
     };
+    // Omit rather than send "": an empty tag and no tag should not be two
+    // different things on the wire, and the device clears its field on absent.
+    const tag = sanitizeTag(snapshot.prompt.tag ?? "");
+    if (tag) clamped.prompt.tag = tag;
   }
   return clamped;
 }

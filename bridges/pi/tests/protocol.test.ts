@@ -15,6 +15,7 @@ import {
   MAX_MSG_BYTES,
   MAX_PROMPT_HINT_BYTES,
   MAX_PROMPT_ID_BYTES,
+  MAX_PROMPT_TAG_BYTES,
   MAX_PROMPT_TOOL_BYTES,
   byteLength,
   clampSnapshot,
@@ -22,6 +23,7 @@ import {
   encodeTurn,
   localMidnightEpoch,
   oneLine,
+  sanitizeTag,
   timeSync,
   truncateBytes,
 } from "../protocol.ts";
@@ -163,6 +165,43 @@ test("localMidnightEpoch is the start of the local day", () => {
 test("prompt hint budget matches the firmware's char[44]", () => {
   const clamped = clampSnapshot({ ...base, prompt: { id: "a", tool: "Bash", hint: "h".repeat(100) } });
   assert.equal(byteLength(clamped.prompt!.hint), MAX_PROMPT_HINT_BYTES);
+});
+
+// --- session tag: which pi window is asking ---------------------------------
+
+test("tag budget matches the firmware's char[8]", () => {
+  const clamped = clampSnapshot({ ...base, prompt: { id: "a", tool: "Bash", hint: "x", tag: "supercalifragilisticexpialidocious" } });
+  assert.equal(byteLength(clamped.prompt!.tag!), MAX_PROMPT_TAG_BYTES);
+});
+
+test("a tag with nothing the panel could draw is omitted, not sent empty", () => {
+  for (const value of ["🙂", "セッション", "   \t ", "", "\u0001\u0002"]) {
+    const clamped = clampSnapshot({ ...base, prompt: { id: "a", tool: "Bash", hint: "x", tag: value } });
+    assert.equal(clamped.prompt!.tag, undefined, `expected no tag for ${JSON.stringify(value)}`);
+  }
+});
+
+test("sanitizeTag keeps the drawable part of mixed scripts", () => {
+  assert.equal(sanitizeTag("café-2"), "caf-2");
+  // A dropped character leaves its neighbours joined by whatever was either side.
+  // Ugly, but collapsing it would be inventing a character the user did not type.
+  assert.equal(sanitizeTag("x-π-y"), "x--y");
+  assert.equal(sanitizeTag("  two   words  "), "two-wor");
+  // Whitespace joins rather than vanishing, so a tag from a spaced directory
+  // name still reads as the name.
+  assert.equal(sanitizeTag("a\nb"), "a-b");
+  assert.equal(sanitizeTag("   \t  "), "");
+  assert.equal(sanitizeTag(""), "");
+});
+
+test("a tag cannot push a snapshot past the device line budget", () => {
+  const line = encodeSnapshot({
+    ...base,
+    entries: Array.from({ length: MAX_ENTRIES }, () => "e".repeat(MAX_ENTRY_BYTES)),
+    prompt: { id: "i".repeat(200), tool: "t".repeat(60), hint: "h".repeat(400), tag: "x".repeat(90) },
+  });
+  assert.ok(byteLength(line) <= MAX_LINE_BYTES, `line was ${byteLength(line)} bytes`);
+  assert.ok(JSON.parse(line).prompt.tag);
 });
 
 // --- throughput rows: prefill / decode --------------------------------------

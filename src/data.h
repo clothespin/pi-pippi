@@ -32,6 +32,12 @@ struct TamaState {
   char     promptId[40];     // pending permission request ID; empty = no prompt
   char     promptTool[20];
   char     promptHint[44];
+  // Which pi session is asking, as short a label as the bridge could think of.
+  // Optional on the wire -- an older bridge omits it and the approval screen
+  // simply has no tag -- and seven bytes because that is what fits on the
+  // approve line beside "approve? 12s" on a 240px panel. ASCII by contract, so
+  // the length is both a character count and a byte count.
+  char     promptTag[8];
 };
 
 // ---------------------------------------------------------------------------
@@ -148,11 +154,16 @@ static void _applyJson(const char* line, TamaState* out) {
   JsonObject pr = doc["prompt"];
   if (!pr.isNull()) {
     const char* pid = pr["id"]; const char* pt = pr["tool"]; const char* ph = pr["hint"];
+    const char* ptg = pr["tag"];
     strncpy(out->promptId,   pid ? pid : "", sizeof(out->promptId)-1);   out->promptId[sizeof(out->promptId)-1]=0;
     strncpy(out->promptTool, pt  ? pt  : "", sizeof(out->promptTool)-1); out->promptTool[sizeof(out->promptTool)-1]=0;
     strncpy(out->promptHint, ph  ? ph  : "", sizeof(out->promptHint)-1); out->promptHint[sizeof(out->promptHint)-1]=0;
+    // Absent means "this bridge does not name its sessions", not "the tag is
+    // empty", so an older bridge that sends no tag still clears whatever the
+    // last one left -- the tag must never outlive the prompt it belonged to.
+    strncpy(out->promptTag, ptg ? ptg : "", sizeof(out->promptTag)-1);  out->promptTag[sizeof(out->promptTag)-1]=0;
   } else {
-    out->promptId[0] = 0; out->promptTool[0] = 0; out->promptHint[0] = 0;
+    out->promptId[0] = 0; out->promptTool[0] = 0; out->promptHint[0] = 0; out->promptTag[0] = 0;
   }
   out->lastUpdated = millis();
   _lastLiveMs = millis();

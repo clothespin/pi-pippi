@@ -238,6 +238,59 @@ test("permission prompt: device approval resolves the request", async () => {
   await bridge.stop();
 });
 
+test("a pending prompt carries this session's tag", async () => {
+  const { bridge, transport, start } = makeBridge({ tag: "m5sta" });
+  await start();
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "make deploy" });
+  await tick();
+  assert.equal(transport.lastSnapshot().prompt.tag, "m5sta");
+
+  const id = transport.lastSnapshot().prompt.id as string;
+  transport.fromDevice({ cmd: "permission", id, decision: "once" });
+  assert.equal(await pending, "once");
+  // The tag belongs to the prompt, so it goes away with it rather than sitting on
+  // the device as a permanent label for a session that is no longer asking.
+  assert.equal(transport.lastSnapshot().prompt, undefined);
+  await bridge.stop();
+});
+
+test("a bridge with no tag sends no tag key", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "ls" });
+  await tick();
+  assert.equal("tag" in transport.lastSnapshot().prompt, false);
+  const id = transport.lastSnapshot().prompt.id as string;
+  transport.fromDevice({ cmd: "permission", id, decision: "once" });
+  await pending;
+  await bridge.stop();
+});
+
+test("setTag relabels the next prompt without a reconnect", async () => {
+  const { bridge, transport, start } = makeBridge({ tag: "first" });
+  await start();
+  const pending = bridge.requestApproval({ tool: "Bash", hint: "ls" });
+  await tick();
+  assert.equal(transport.lastSnapshot().prompt.tag, "first");
+
+  // Retagging is how you find out which window is which, so it has to reach the
+  // device on its own -- not wait for the next approval or keepalive.
+  bridge.setTag("second");
+  await tick();
+  assert.equal(transport.lastSnapshot().prompt.tag, "second");
+
+  // A name the panel cannot draw is refused at the encoder, which is where the
+  // firmware's font is a fact. The prompt stays, it simply stops being tagged.
+  bridge.setTag("セッション");
+  await tick();
+  assert.equal(transport.lastSnapshot().prompt.tag, undefined);
+
+  const id = transport.lastSnapshot().prompt.id as string;
+  transport.fromDevice({ cmd: "permission", id, decision: "once" });
+  assert.equal(await pending, "once");
+  await bridge.stop();
+});
+
 test("permission prompt: deny is reported as deny", async () => {
   const { bridge, transport, start } = makeBridge();
   await start();

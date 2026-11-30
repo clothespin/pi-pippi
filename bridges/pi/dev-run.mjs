@@ -79,6 +79,9 @@ try {
     const bridge = new BuddyBridge(transport, new MemoryStateStore());
     await bridge.start({
       owner: "Dev",
+      // Fixed rather than derived from the cwd, so "[dev]" on the pet always
+      // means this harness and never an accidental match with a real session.
+      tag: "dev",
       approvals: "all",
       keepaliveMs: 5_000,
       statusPollMs: 5_000,

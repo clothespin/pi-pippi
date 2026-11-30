@@ -57,6 +57,7 @@ pi -e ./bridges/pi
 /buddy connect             → pick one, or: /buddy connect AA:BB:CC:DD:EE:FF
 /buddy status              link, battery, encryption, tokens, last snapshot
 /buddy approvals <policy>  off | dangerous | all
+/buddy tag [name]          what this window is called on the pet
 /buddy name <pet>          rename the pet on the device
 /buddy owner [name]        whose desk this is (git user.name by default)
 /buddy push <folder>       stream a GIF character pack to the device
@@ -160,10 +161,25 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   flaps constantly.
 
 Worth knowing: `/buddy scan` finds nothing while the buddy is attached, because a
-connected peripheral stops advertising — that is Bluetooth, not a bug. And the
-protocol carries no session identity, so an approval from a background session
-shows the tool and its hint but not which window is asking. Adding a session tag
-to `prompt` is the obvious follow-up.
+connected peripheral stops advertising — that is Bluetooth, not a bug.
+
+### Which window is asking
+
+Because several windows can hold the buddy, an approval can arrive from a session
+you are not looking at. Each one sends a short tag with its prompt and the pet
+draws it beside the timer: `approve? 12s  [m5sta]`. The default is the working
+directory's name, so two windows in two projects tell themselves apart for free;
+`/buddy tag <name>` renames this one, and `PI_BUDDY_TAG` does it from the shell for
+people who script tmux layouts. `/buddy tag` with no argument reports the current
+name, which is how you find out which window is `[m5sta]` without walking around
+the desk.
+
+Seven printable ASCII characters, because that is what fits beside a timer on a
+240px panel and the device's field is `char[8]`. A name the font cannot draw is
+refused with a message rather than silently dropped, and a tag is never persisted:
+one that followed you into every window would read the same everywhere and tell
+you nothing. Two windows open in the same project do show the same tag — the wire
+has nothing better to say about them unless you name them.
 
 ## Configuration
 
@@ -178,6 +194,7 @@ Environment variables (all optional; every one is read at session start):
 | `PI_BUDDY_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
 | `PI_BUDDY_ON_TIMEOUT` | `block` | `block` \| `allow` |
 | `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
+| `PI_BUDDY_TAG` | working directory's name | shown beside an approval on the pet |
 | `PI_BUDDY_PYTHON` | `python3` | interpreter with `bleak` |
 | `PI_BUDDY_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
 | `PI_BUDDY_WIRE_LOG` | — | append every tx/rx line to a file |
@@ -187,13 +204,13 @@ Settings that persist across sessions (`state.ts`): the paired address, the
 approvals policy, on/off, and the token counter — which resets at local
 midnight so the pet's "tokens today" matches a day of work, not a week. An
 explicit `PI_BUDDY_APPROVALS` / `PI_BUDDY_DEVICE` for one run wins over what
-was saved.
+was saved. The session tag is the one setting that deliberately does not persist.
 
 ## Development
 
 ```bash
 cd bridges/pi
-node --test tests/                                   # 115 tests, no radio
+node --test tests/                                   # 122 tests, no radio
 python3 -m unittest discover -s tests -p "test_*.py"  # 25 tests, worker framing
 node dev-run.mjs --smoke                             # end-to-end against the simulator
 ```

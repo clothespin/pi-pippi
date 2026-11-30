@@ -84,7 +84,8 @@ keepalive every 10 seconds:
   "prompt": {
     "id": "req_abc123",
     "tool": "Bash",
-    "hint": "rm -rf /tmp/foo"
+    "hint": "rm -rf /tmp/foo",
+    "tag": "m5sta"
   }
 }
 ```
@@ -112,6 +113,15 @@ midnight if you want a daily counter.
 draws as its "ctx" gauge. Send nothing when the number is not known (before
 the first model response, or right after a compaction) rather than sending 0:
 absent renders as "n/a", while a 0 reads as a window nobody has used.
+
+`prompt.tag` names the session that is asking, for the case where several agent
+windows share one pet and the person at the buttons needs to know whose `rm` they
+are approving. It is optional and bounded: 7 printable ASCII characters, no
+whitespace, no ellipsis — the device draws it inline beside its approval timer on
+a 240px panel, where a non-ASCII character is a hole in the font. A bridge that
+sends no tag, or one that sanitizes to nothing, gets an approval line exactly as
+it looked before the field existed. Nothing about the decision depends on it, and
+two sessions showing the same tag is a labeling problem, not a protocol one.
 
 If you don't receive a snapshot for ~30 seconds, treat the connection as
 dead.

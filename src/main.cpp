@@ -878,8 +878,28 @@ static void drawApproval() {
   spr.setTextColor(p.textDim, p.bg);
   spr.setCursor(4, H - AREA + 4);
   uint32_t waited = (millis() - promptArrivedMs) / 1000;
+  char head[24];
+  snprintf(head, sizeof(head), "approve? %lus", (unsigned long)waited);
   if (waited >= 10) spr.setTextColor(HOT, p.bg);
-  spr.printf("approve? %lus", (unsigned long)waited);
+  spr.print(head);
+
+  // Which pi session is asking, right-aligned on the same line: several windows
+  // can want the same buddy, and the pet answers whichever thumb hits the button.
+  // Brackets so it cannot read as part of the timer. Deliberately not sized by
+  // TEXT_COLS, which counts glyphs for a 320px panel, and drawn only when it
+  // still fits beside a timer that has grown wide -- a tag overlapping the clock
+  // tells you nothing about who is asking.
+  if (tama.promptTag[0]) {
+    static const int GLYPH_W = 6;
+    char tag[16];
+    snprintf(tag, sizeof(tag), "[%.*s]", (int)(sizeof(tama.promptTag) - 1), tama.promptTag);
+    const int tagW = (int)strlen(tag) * GLYPH_W;
+    if (tagW <= W - 8 - ((int)strlen(head) * GLYPH_W + 6)) {
+      spr.setTextColor(p.textDim, p.bg);
+      spr.setCursor(W - 4 - tagW, H - AREA + 4);
+      spr.print(tag);
+    }
+  }
 
   // Size 2 only if it fits one line (~10 chars at 12px on the narrow panel).
   int toolLen = strlen(tama.promptTool);

@@ -25,6 +25,8 @@
  *   PI_BUDDY_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
  *   PI_BUDDY_ON_TIMEOUT=block|allow    default block
  *   PI_BUDDY_OWNER=<name>              default: git user.name, else $USER
+ *   PI_BUDDY_TAG=<label>               default: the working directory's name;
+ *                                      shown on the device beside an approval
  *   PI_BUDDY_DEVICE=<address>          override the saved device
  *   PI_BUDDY_PYTHON=<path>             default: ~/.venvs/pi-buddy/bin/python
  *                                      if it exists, else python3
@@ -40,8 +42,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { classifyToolCall, parsePolicy, previewInput } from "./approvals.ts";
 import { BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
-import { truncateBytes } from "./protocol.ts";
-import { FileStateStore, guessOwner } from "./state.ts";
+import { MAX_PROMPT_TAG_BYTES, sanitizeTag, truncateBytes } from "./protocol.ts";
+import { FileStateStore, guessOwner, guessSessionTag } from "./state.ts";
 import { NullTransport, WorkerTransport, type BridgeTransport } from "./transport.ts";
 
 const STATUS_KEY = "buddy";
@@ -128,6 +130,7 @@ export default function activate(pi: ExtensionAPI): void {
         approvals: parsePolicy(process.env.PI_BUDDY_APPROVALS),
         approvalTimeoutMs: envInt(process.env.PI_BUDDY_APPROVAL_TIMEOUT, 60) * 1000,
         turnEvents: envFlag(process.env.PI_BUDDY_TURN_EVENTS),
+        tag: guessSessionTag(),
       });
     } catch (error) {
       // A missing BLE stack or python must never break a pi session.
@@ -377,6 +380,38 @@ export default function activate(pi: ExtensionAPI): void {
           renderStatus(ctx);
           break;
         }
+        case "tag": {
+          // No argument: report. Several windows need to be told apart, and the
+          // only way to do that from inside one of them is to ask it what it is
+          // called -- the pet shows the same string.
+          const wanted = rest.join(" ").trim();
+          if (!wanted) {
+            const current = bridge.config.tag;
+            notify(
+              ctx,
+              current
+                ? `This session is "${current}" on the pet. Set with /buddy tag <name> (max ${MAX_PROMPT_TAG_BYTES} characters, ASCII).`
+                : `This session sends no tag. Set with /buddy tag <name> (max ${MAX_PROMPT_TAG_BYTES} characters, ASCII).`,
+              "info",
+            );
+            break;
+          }
+          const tag = sanitizeTag(wanted);
+          if (!tag) {
+            // Refuse rather than quietly send nothing: a tag made of emoji or CJK
+            // is the device font's problem, and swallowing the request would look
+            // like the command did nothing at all.
+            notify(
+              ctx,
+              `A tag has to be ${MAX_PROMPT_TAG_BYTES} printable ASCII characters the pet can draw.`,
+              "warning",
+            );
+            break;
+          }
+          bridge.setTag(tag);
+          notify(ctx, `This session is "${tag}" on the pet.`, "info");
+          break;
+        }
         case "name": {
           const name = rest.join(" ").trim();
           if (!name) {
@@ -423,6 +458,7 @@ export default function activate(pi: ExtensionAPI): void {
               "/buddy forget              unpair and forget the device",
               "/buddy on|off              enable/disable the bridge",
               "/buddy approvals <policy>  off | dangerous | all",
+              "/buddy tag [name]          what this window is called on the pet",
               "/buddy name <name>         rename the pet",
               "/buddy owner [name]        set the owner name",
               "/buddy push <folder>       stream a character pack",
@@ -494,6 +530,9 @@ export default function activate(pi: ExtensionAPI): void {
       `Device: up ${status?.sys?.up ?? "?"}s, free heap ${status?.sys?.heap ?? "?"}, fs free ${status?.sys?.fsFree ?? "?"}`,
       `Pet: level ${status?.stats?.lvl ?? "?"}, approved ${status?.stats?.appr ?? 0}, denied ${status?.stats?.deny ?? 0}`,
       `Approvals: ${bridge.config.approvals}, timeout ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s → ${onTimeoutAllow ? "allow" : "block"}`,
+      // The string the pet draws beside a pending approval, so "which window is
+      // asking?" can be answered from the window rather than from the desk.
+      `Session tag: ${bridge.config.tag ?? "none (/buddy tag <name>)"}`,
       `Tokens: ${snapshot.tokens} this session, ${snapshot.tokens_today} today`,
       // Same number the pet's "ctx" gauge draws, so a terminal can confirm the
       // gauge is being fed. "unknown" matches the device's n/a: pi has no
