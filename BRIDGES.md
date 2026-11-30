@@ -21,7 +21,7 @@ one is.
 | --------------- | -------------------------------------------- | ------------- | ------------------------------------------------------------------ |
 | Claude          | Claude desktop app (macOS / Windows)         | ✅ shipped    | Developer Mode → Open Hardware Buddy…; see [README.md](README.md). |
 | Claude Code CLI | Tap the CLI session via a companion process  | 💡 proposed   | Would let headless / SSH sessions drive the pet.                   |
-| pi              | pi extension + Python BLE worker             | 🚧 in progress | Ships here: [`bridges/pi/`](bridges/pi/README.md). Unit-tested against a simulated device; not yet flown on hardware. |
+| pi              | pi extension + Python BLE worker             | ✅ shipped    | Ships here: [`bridges/pi/`](bridges/pi/README.md). Flown on an M5Stack Core2; `pi install ./bridges/pi`. |
 | OpenAI Codex CLI| Companion process watches `codex` log stream | 💡 proposed   | Needs stable event hooks from Codex CLI.                           |
 | Cursor          | VS Code–style IDE listener                   | 💡 proposed   | Would expose agent runs happening inside Cursor.                   |
 | Cline           | VS Code extension side-channel               | 💡 proposed   | Extension API exposes run state.                                   |
@@ -90,14 +90,16 @@ and the folder-push sender.
 
 ## A note on naming
 
-The firmware currently advertises as `Claude-XXXX` for compatibility
-with the Claude desktop app's device filter. When more bridges show up,
-we'll either:
+The firmware advertises as `Pi-XXXX` (last two bytes of its BT MAC) so
+multiple devices stay distinguishable in a picker.
 
-- switch to a bridge-neutral prefix like `Buddy-XXXX` and have bridges
-  filter by NUS service UUID, or
-- make the advertised prefix a device setting so users pick the
-  namespace their bridge expects.
+It used to advertise `Claude-XXXX`, which existed only so the Claude
+desktop app's device filter would list it. This fork took pi as its shipped
+bridge, so that prefix — and with it discovery from the Claude desktop app —
+is gone. Nothing keys on names any more:
 
-If you're writing a bridge today, filter by **service UUID** (stable)
-rather than **name prefix** (will change).
+- bridges filter by **NUS service UUID** (stable), never by name prefix;
+- a bond survives a rename, since it is held by address, but anything that
+  re-connected by name (a saved `deviceName`) needs re-scanning once.
+
+If you're writing a bridge today, filter by **service UUID**.

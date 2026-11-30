@@ -254,7 +254,7 @@ class Worker:
             name = item.get("name") or ""
             has_nus = NUS_SERVICE_UUID in uuids
             # Filter on the service UUID first (stable). Name prefixes change:
-            # the firmware currently advertises "Claude-XXXX" (BRIDGES.md).
+            # the firmware advertises "Pi-XXXX" (BRIDGES.md).
             if not has_nus and not (self.args.name_prefix and name.startswith(self.args.name_prefix)):
                 continue
             found.append({"address": item["address"], "name": name, "rssi": item.get("rssi")})

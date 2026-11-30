@@ -10,11 +10,12 @@ agent-neutral BLE protocol so any desktop app or CLI bridge can push session
 state, permission prompts, and transcript snippets to the device — and read
 approvals back.
 
-The first supported bridge is the **Claude** desktop app (Cowork / Claude
-Code). A bridge for the **[pi](https://github.com/earendil-works/pi)** coding
-agent ships in this repo under [`bridges/pi/`](bridges/pi/README.md); the
-rest are planned — see [BRIDGES.md](BRIDGES.md) for the current compatibility
-list and how to add a new one.
+The shipped bridge is **[pi](https://github.com/earendil-works/pi)**: an
+extension in this repo (`bridges/pi/`) that drives the pet from a pi session,
+inclusive of approval prompts. The **[Claude](BRIDGES.md)** desktop app and
+other agents can speak the same protocol — see
+[BRIDGES.md](BRIDGES.md) for the compatibility list and how to add a new
+bridge.
 
 > **Building your own device?** You don't need any of the firmware here.
 > See **[REFERENCE.md](REFERENCE.md)** for the wire protocol: Nordic UART
@@ -78,19 +79,27 @@ Once running, you can also wipe everything from the device itself: **hold A
 
 ## Pairing
 
-Pairing flow depends on which bridge you use. For the Claude desktop app:
+The shipped bridge is [pi](bridges/pi/README.md). Install it once, then let it
+find the device:
 
-1. **Help → Troubleshooting → Enable Developer Mode**
-2. **Developer → Open Hardware Buddy…**, click **Connect**, pick your
-   device from the list.
-3. Grant Bluetooth permission on first connect.
+```bash
+pi install ./bridges/pi     # or: pi -e ./bridges/pi for one session
+```
 
-<p align="center">
-  <img src="docs/menu.png" alt="Developer → Open Hardware Buddy… menu item" width="420">
-  <img src="docs/hardware-buddy-window.png" alt="Hardware Buddy window with Connect button and folder drop target" width="420">
-</p>
+```
+/buddy scan                    # wake the device first (any button press)
+/buddy connect AA:BB:CC:DD:EE:FF
+```
+
+The device shows a 6-digit passkey when the OS asks to pair, so type it into
+the Bluetooth prompt (`bluetoothctl --agent KeyboardDisplay` prints it too).
+Trust the device in your Bluetooth settings as well: pairing completes without
+it, but every later connection is refused until you do.
 
 Once paired, the bridge auto-reconnects whenever both sides are awake.
+Approval prompts appear in the terminal and on the device at the same time;
+the first answer wins. See [bridges/pi/README.md](bridges/pi/README.md) for
+setup (Python + `bleak` for the radio) and the rest of the `/buddy` commands.
 
 If discovery isn't finding the device:
 
@@ -99,18 +108,19 @@ If discovery isn't finding the device:
 
 For other bridges, see [BRIDGES.md](BRIDGES.md).
 
-### pi
+### With the Claude desktop app
 
-```bash
-pi -e ./bridges/pi        # loads the bridge
-/buddy scan               # wake the device first (any button press)
-/buddy connect AA:BB:CC:DD:EE:FF
-```
+Upstream pairs through **Help → Troubleshooting → Enable Developer Mode**,
+then **Developer → Open Hardware Buddy… → Connect**. That window filters on the
+`Claude-XXXX` advertise name this firmware no longer uses (see
+[BRIDGES.md](BRIDGES.md#a-note-on-naming)), so the device only shows up there
+if you build with that prefix restored — character packs can still be dropped
+onto it either way.
 
-The bridge remembers the device and reconnects on the next session. Approval
-prompts appear in the terminal and on the device at the same time; the first
-answer wins. See [bridges/pi/README.md](bridges/pi/README.md) for setup
-(Python + `bleak` for the radio) and the rest of the `/buddy` commands.
+<p align="center">
+  <img src="docs/menu.png" alt="Developer → Open Hardware Buddy… menu item" width="420">
+  <img src="docs/hardware-buddy-window.png" alt="Hardware Buddy window with Connect button and folder drop target" width="420">
+</p>
 
 ## Controls
 
@@ -272,8 +282,10 @@ bridges/pi/      — pi extension (TypeScript) + bleak BLE worker (Python)
 
 ## Availability
 
-The Claude BLE bridge is only available when the desktop apps are in
-developer mode (**Help → Troubleshooting → Enable Developer Mode**). It's
-intended for makers and developers and isn't an officially supported
-product feature. Availability for other agent bridges varies — see
+The pi bridge is part of this project: `pi install ./bridges/pi` and it runs
+wherever the OS has a BLE stack (BlueZ on Linux). The upstream Claude desktop
+app is the restricted case — its BLE bridge appears only in developer mode
+(**Help → Troubleshooting → Enable Developer Mode**), it isn't an officially
+supported product feature, and it filters on an advertise name this firmware
+no longer uses. Availability for other agent bridges varies — see
 [BRIDGES.md](BRIDGES.md).

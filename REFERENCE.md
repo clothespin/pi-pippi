@@ -16,14 +16,25 @@ of each integration.
 
 ## Enabling a bridge
 
-Each bridge has its own enable flow. For the Claude desktop app (macOS
-and Windows):
+Each bridge has its own enable flow. The one that ships with this firmware is
+the [pi](bridges/pi/README.md) extension:
+
+```bash
+pi install ./bridges/pi     # then /buddy scan, /buddy connect <address>
+```
+
+It filters on the NUS service UUID, saves the device, and reconnects on the
+next session. See [bridges/pi/README.md](bridges/pi/README.md) for the radio
+setup (Python + `bleak`).
+
+For the upstream Claude desktop app (macOS and Windows):
 
 1. **Help → Troubleshooting → Enable Developer Mode** — adds a
    **Developer** menu to the menu bar.
 2. **Developer → Open Hardware Buddy…** — opens the pairing window.
 3. Click **Connect** and pick your device from the scan list. The OS will
-   prompt for Bluetooth permission on first use.
+   prompt for Bluetooth permission on first use. Its filter looks for
+   `Claude-XXXX`, so this firmware only shows up if built with that prefix.
 
 Once paired the bridge auto-reconnects in the background; you only need
 the window open for initial pairing, the stats panel, or the folder drop
@@ -42,9 +53,9 @@ target.
 Advertise a device name with a short, stable prefix that identifies your
 firmware family, followed by a few bytes of your BT MAC so multiple
 devices stay distinguishable in the picker. This reference firmware
-currently advertises as `Claude-XXXX` for compatibility with the Claude
-desktop app's device filter; a future revision will switch to a
-bridge-neutral prefix. Bridges should prefer the NUS service UUID for
+advertises as `Pi-XXXX` (this fork's shipped bridge is pi's); earlier
+revisions used `Claude-XXXX` so the Claude desktop app's device filter
+would list it. Bridges should prefer the NUS service UUID for
 filtering, not the name.
 
 Everything on the wire is UTF-8 JSON — one object per line, terminated
@@ -239,7 +250,8 @@ you'd mind overwritten.
 
 ## Availability
 
-The Claude BLE bridge is only available when the desktop apps are in
+The pi bridge is part of this project and has no such restriction. The
+upstream Claude BLE bridge is only available when the desktop apps are in
 developer mode (**Help → Troubleshooting → Enable Developer Mode**). It's
 intended for makers and developers and isn't an officially supported
 product feature. Availability for other agent bridges varies — see

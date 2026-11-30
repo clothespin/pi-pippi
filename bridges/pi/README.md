@@ -68,7 +68,7 @@ pi -e ./bridges/pi
 Nothing is sent until you connect. Once connected, the bridge pushes a
 snapshot on change, a keepalive every 10s, and polls `status` every 15s —
 the budgets `REFERENCE.md` asks for. The footer shows
-`● Claude-A3F2 · 81% · busy` while linked.
+`● Pi-A3F2 · 81% · busy` while linked.
 
 ### Approvals
 
@@ -159,9 +159,8 @@ bunx tsc --noEmit --strict --target ES2022 --module nodenext \
 - **Turn events are off by default.** Current firmware ignores
   `{"evt":"turn"}`; the flag exists for a firmware that grows a use for it.
 - **Discovery is by service UUID, not name.** The firmware advertises
-  `Claude-XXXX` today, which [BRIDGES.md](../../BRIDGES.md) warns will
-  change; the worker filters on the Nordic UART UUID and offers
-  `--name-prefix` if you want to narrow a noisy scan.
+  `Pi-XXXX`, but the worker never keys on that: it filters on the Nordic UART
+  UUID and offers `--name-prefix` if you want to narrow a noisy scan.
 - **Pairing.** LE Secure Connections uses a passkey the device shows; type it
   in the OS pairing prompt. Bonding is recommended — the pet re-pairs on
   every boot otherwise. `/buddy forget` unpairs.

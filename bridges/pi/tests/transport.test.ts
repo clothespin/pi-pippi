@@ -143,7 +143,7 @@ test("scan returns parsed results", async () => {
   await t.withClose(async () => {
     const results = await t.transport.scan(2000);
     assert.deepEqual(results, [
-      { address: "AA:01", name: "Claude-01", rssi: -55 },
+      { address: "AA:01", name: "Pi-01", rssi: -55 },
       { address: "AA:02", name: "Other", rssi: -70 },
     ]);
   });

@@ -41,7 +41,7 @@ def main() -> int:
             else:
                 emit({"event": "state", "connected": True, "address": "FA:KE", "name": "Fake-Buddy", "mtu": 185, "secure": True})
         elif op == "scan":
-            emit({"event": "scan_result", "address": "AA:01", "name": "Claude-01", "rssi": -55})
+            emit({"event": "scan_result", "address": "AA:01", "name": "Pi-01", "rssi": -55})
             emit({"event": "scan_result", "address": "AA:02", "name": "Other", "rssi": -70})
             emit({"event": "scan_done", "count": 2})
         elif op == "write":

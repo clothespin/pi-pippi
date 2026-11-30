@@ -8,14 +8,14 @@
 
 M5Canvas spr = M5Canvas(&M5.Lcd);
 
-// Advertise as "Claude-XXXX" (last two BT MAC bytes) so multiple sticks
+// Advertise as "Pi-XXXX" (last two BT MAC bytes) so multiple sticks
 // in one room are distinguishable in the desktop picker. Name persists in
 // btName for the BLUETOOTH info page.
-static char btName[16] = "Claude";
+static char btName[16] = "Pi";
 static void startBt() {
   uint8_t mac[6] = {0};
   esp_read_mac(mac, ESP_MAC_BT);
-  snprintf(btName, sizeof(btName), "Claude-%02X%02X", mac[4], mac[5]);
+  snprintf(btName, sizeof(btName), "Pi-%02X%02X", mac[4], mac[5]);
   bleInit(btName);
 }
 
@@ -670,8 +670,8 @@ void drawInfo() {
   if (infoPage == 0) {
     _infoHeader(p, y, "ABOUT", infoPage);
     spr.setTextColor(p.textDim, p.bg);
-    ln("I watch your Claude");
-    ln("desktop sessions.");
+    ln("I watch your pi");
+    ln("coding sessions.");
     y += 6;
     ln("I sleep when nothing's");
     ln("happening, wake when");
@@ -718,7 +718,7 @@ void drawInfo() {
     }
 
   } else if (infoPage == 2) {
-    _infoHeader(p, y, "CLAUDE", infoPage);
+    _infoHeader(p, y, "PI", infoPage);
     spr.setTextColor(p.textDim, p.bg);
     ln("  sessions  %u", tama.sessionsTotal);
     ln("  running   %u", tama.sessionsRunning);
@@ -803,9 +803,9 @@ void drawInfo() {
       spr.setTextColor(p.text, p.bg);
       ln("TO PAIR");
       spr.setTextColor(p.textDim, p.bg);
-      ln(" Open Claude desktop");
-      ln(" > Developer");
-      ln(" > Hardware Buddy");
+      ln(" pi install");
+      ln("   ./bridges/pi");
+      ln(" then /buddy scan");
       y += 4;
       ln(" auto-connects via BLE");
     }
@@ -822,14 +822,14 @@ void drawInfo() {
     ln("source");
     y += 4;
     spr.setTextColor(p.text, p.bg);
-    ln("github.com/anthropics");
-    ln("/claude-desktop-buddy");
+    ln("github.com/kaichen");
+    ln("m5stack-desktop-buddy");
     y += 12;
     spr.setTextColor(p.textDim, p.bg);
     ln("hardware");
     y += 4;
-    ln("M5StickS3");
-    ln("ESP32-S3");
+    ln("%s", BOARD_NAME);
+    ln("%s", BOARD_MCU);
   }
 }
 
@@ -1418,7 +1418,7 @@ void loop() {
   // blink bookkeeping
 
   // Charging clock: takes over the home screen when on USB power, no
-  // overlays, no prompt, no live Claude data, and the RTC has been set
+  // overlays, no prompt, no live Pi data, and the RTC has been set
   // by the bridge. Pet sleeps underneath. Exit restores Y via
   // applyDisplayMode() so the next mode-switch isn't visually offset.
   clockRefreshRtc();   // 1Hz internal throttle; also caches _onUsb

@@ -229,18 +229,18 @@ class WorkerSimulateTests(unittest.TestCase):
 
 class ScanNormalisationTests(unittest.TestCase):
     def test_dict_results_pass_through(self) -> None:
-        items = list(_iter_scan_results([{"address": "AA:BB", "name": "Claude-1", "service_uuids": [], "rssi": -60}]))
-        self.assertEqual(items[0]["name"], "Claude-1")
+        items = list(_iter_scan_results([{"address": "AA:BB", "name": "Pi-1", "service_uuids": [], "rssi": -60}]))
+        self.assertEqual(items[0]["name"], "Pi-1")
 
     def test_bleak_pairs_are_flattened(self) -> None:
         class Adv:
-            local_name = "Claude-9"
+            local_name = "Pi-9"
             service_uuids = [buddy_ble.NUS_SERVICE_UUID]
             rssi = -55
 
         class Device:
             address = "11:22:33:44:55:66"
-            name = "Claude-9"
+            name = "Pi-9"
 
         items = list(_iter_scan_results([(Device(), Adv())]))
         self.assertEqual(items[0]["address"], "11:22:33:44:55:66")
