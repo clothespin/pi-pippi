@@ -25,7 +25,8 @@
  */
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { appendFile } from "node:fs";
+import { appendFile, existsSync } from "node:fs";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -139,6 +140,20 @@ function positive(value: number, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+/**
+ * Python interpreter for the worker, in priority order:
+ *   explicit option → $PI_BUDDY_PYTHON → ~/.venvs/pi-buddy (the venv the install
+ *   docs create) → python3 on PATH. The venv lookup is what makes `pip install
+ *   -r worker/requirements.txt` enough on its own; an explicit choice always
+ *   wins, including in tests, which pass their own interpreter.
+ */
+export function resolvePythonInterpreter(explicit?: string): string {
+  const chosen = explicit ?? process.env.PI_BUDDY_PYTHON;
+  if (chosen) return chosen;
+  const venv = path.join(homedir(), ".venvs", "pi-buddy", "bin", "python");
+  return existsSync(venv) ? venv : "python3";
+}
+
 export class WorkerTransport extends ListenerBase implements BridgeTransport {
   readonly kind: string;
   state: TransportState = { connected: false };
@@ -162,7 +177,7 @@ export class WorkerTransport extends ListenerBase implements BridgeTransport {
   constructor(options: WorkerTransportOptions = {}) {
     super();
     this.mode = options.mode ?? "ble";
-    this.python = options.python ?? process.env.PI_BUDDY_PYTHON ?? "python3";
+    this.python = resolvePythonInterpreter(options.python);
     this.scriptPath = options.scriptPath ?? defaultWorkerPath();
     this.wireLogPath = options.wireLogPath ?? process.env.PI_BUDDY_WIRE_LOG;
     this.connectTimeoutMs = positive(

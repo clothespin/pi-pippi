@@ -4,6 +4,18 @@
   "private": true,
   "type": "module",
   "description": "pi extension that drives an M5Stack desk-pet buddy over BLE",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "buddy",
+    "m5stack",
+    "ble"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
   "scripts": {
     "test": "node --test tests/",
     "test:protocol": "node --test tests/protocol.test.ts"

@@ -29,17 +29,25 @@ object per line on stdin/stdout. If the worker dies, the bridge degrades to
 Requirements: Node 20+ (pi itself), Python 3.10+, and BlueZ on Linux.
 
 ```bash
+# 1. Python worker deps (BLE). The bridge looks for this venv by itself.
 python3 -m venv ~/.venvs/pi-buddy
 ~/.venvs/pi-buddy/bin/pip install -r bridges/pi/worker/requirements.txt
 
-pi -e ./bridges/pi            # try it
+# 2. Register the extension (writes to ~/.pi/agent/settings.json)
+pi install ./bridges/pi
 ```
 
-For regular use, add it to `~/.pi/agent/settings.json` so it auto-loads and
-can be hot-reloaded with `/reload`:
+Then `/reload` inside pi (or start a new session) and run `/buddy on`. Check what
+pi has registered with `pi list`, and undo with `pi remove ./bridges/pi`.
 
-```json
-{ "extensions": ["./bridges/pi"] }
+It loads in place rather than being copied, because `package.json` declares the
+entry point under `pi.extensions` — so editing these files and running `/reload`
+is the whole development loop. `PI_BUDDY_PYTHON` overrides the interpreter if
+the venv lives elsewhere; `PI_BUDDY_DISABLE=1` loads the extension but keeps it
+off. For a single throwaway trial without touching settings, use `-e`:
+
+```bash
+pi -e ./bridges/pi
 ```
 
 ## Use

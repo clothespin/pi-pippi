@@ -26,7 +26,8 @@
  *   PI_BUDDY_ON_TIMEOUT=block|allow    default block
  *   PI_BUDDY_OWNER=<name>              default: git user.name, else $USER
  *   PI_BUDDY_DEVICE=<address>          override the saved device
- *   PI_BUDDY_PYTHON=<path>             default python3
+ *   PI_BUDDY_PYTHON=<path>             default: ~/.venvs/pi-buddy/bin/python
+ *                                      if it exists, else python3
  *   PI_BUDDY_TURN_EVENTS=1             send {"evt":"turn"} (firmware ignores today)
  *   PI_BUDDY_WIRE_LOG=<path>           append every tx/rx line for debugging
  *   PI_BUDDY_STATE_DIR=<dir>           default $XDG_CACHE_HOME/pi-buddy
@@ -169,6 +170,9 @@ export default function activate(pi: ExtensionAPI): void {
   });
 
   pi.on("message_end", async (event) => {
+    // PI_BUDDY_DISABLE means "stay out of the filesystem": without this guard a
+    // disabled bridge still rewrites state.json on every assistant message.
+    if (disabled) return;
     const message = event.message as unknown as
       | { role?: string; usage?: { output?: number }; content?: ContentBlockLike[] }
       | undefined;
@@ -180,6 +184,7 @@ export default function activate(pi: ExtensionAPI): void {
   // REFERENCE.md turn events. Current firmware ignores them, so they are
   // opt-in and always size-capped by protocol.ts.
   pi.on("turn_end", async (event) => {
+    if (disabled) return;
     const message = event.message as unknown as { role?: string; content?: ContentBlockLike[] } | undefined;
     if (message?.role !== "assistant" || !Array.isArray(message.content)) return;
     const blocks = toAnthropicBlocks(message.content);
