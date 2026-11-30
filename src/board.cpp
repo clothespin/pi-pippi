@@ -202,3 +202,24 @@ HotRect hotHit(int x, int y) {
   }
   return HotRect{0, 0, 0, 0, HIT_NONE, 0};
 }
+
+// ────────────────────────── gauges ──────────────────────────
+// The cell geometry is the only thing here that knows about boards: the wide
+// panel packs cells tighter because it has the pixels to keep them legible.
+int boardGauge(M5Canvas& c, int x, int y, int value, int max,
+               uint16_t fill, uint16_t dim) {
+  if (max <= 0) return x;
+  if (value < 0) value = 0;
+  if (value > max) value = max;
+#if defined(BUDDY_CORE2)
+  const int CW = 9, CH = 6, GAP = 2;
+#else
+  const int CW = 7, CH = 5, GAP = 3;
+#endif
+  for (int i = 0; i < max; i++) {
+    const int cx = x + i * (CW + GAP);
+    if (i < value) c.fillRoundRect(cx, y, CW, CH, 2, fill);
+    else           c.drawRoundRect(cx, y, CW, CH, 2, dim);
+  }
+  return x + max * (CW + GAP);
+}

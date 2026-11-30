@@ -10,6 +10,12 @@ struct TamaState {
   uint8_t  sessionsWaiting;
   bool     recentlyCompleted;
   uint32_t tokensToday;
+  // Context window pressure, 0-100 percent. ctxKnown stays false until a
+  // bridge that knows the field sends it, or the moment the link drops: the
+  // gauge then reads "n/a" instead of an empty bar, which would look like an
+  // untouched window.
+  uint8_t  ctxPct;
+  bool     ctxKnown;
   uint32_t lastUpdated;
   char     msg[24];
   bool     connected;
@@ -97,6 +103,13 @@ static void _applyJson(const char* line, TamaState* out) {
   uint32_t bridgeTokens = doc["tokens"] | 0;
   if (doc["tokens"].is<uint32_t>()) statsOnBridgeTokens(bridgeTokens);
   out->tokensToday = doc["tokens_today"] | out->tokensToday;
+  // Optional in the protocol: an older bridge omits it, so leave whatever the
+  // last reading was rather than zeroing the gauge on every snapshot.
+  if (doc["ctx"].is<uint32_t>()) {
+    uint32_t ctxP = doc["ctx"];
+    out->ctxPct   = (uint8_t)(ctxP > 100 ? 100 : ctxP);
+    out->ctxKnown = true;
+  }
   const char* m = doc["msg"];
   if (m) { strncpy(out->msg, m, sizeof(out->msg)-1); out->msg[sizeof(out->msg)-1]=0; }
   JsonArray la = doc["entries"];
@@ -152,6 +165,7 @@ inline void dataPoll(TamaState* out) {
     const _Fake& s = _FAKES[_demoIdx];
     out->sessionsTotal=s.t; out->sessionsRunning=s.r; out->sessionsWaiting=s.w;
     out->recentlyCompleted=s.c; out->tokensToday=s.tok; out->lastUpdated=now;
+    out->ctxKnown = false;   // nothing real to gauge
     out->connected = true;
     snprintf(out->msg, sizeof(out->msg), "demo: %s", s.n);
     return;
@@ -178,6 +192,7 @@ inline void dataPoll(TamaState* out) {
   if (!out->connected) {
     out->sessionsTotal=0; out->sessionsRunning=0; out->sessionsWaiting=0;
     out->recentlyCompleted=false; out->lastUpdated=now;
+    out->ctxKnown = false;   // no bridge: the gauge must not freeze at a stale fill
     strncpy(out->msg, "No Pi connected", sizeof(out->msg)-1);
     out->msg[sizeof(out->msg)-1]=0;
   }

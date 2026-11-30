@@ -170,8 +170,10 @@ inline uint8_t statsEnergyTier() {
   return (uint8_t)e;
 }
 
-inline uint8_t statsFedProgress() {
-  return (uint8_t)((_stats.tokens % TOKENS_PER_LEVEL) / (TOKENS_PER_LEVEL / 10));
+// How full the way to the next level is, 0-100. A percentage rather than a
+// pip count so the UI chooses its own gauge resolution for the panel it has.
+inline uint8_t statsFedPercent() {
+  return (uint8_t)((_stats.tokens % TOKENS_PER_LEVEL) * 100 / TOKENS_PER_LEVEL);
 }
 
 // --- Settings --------------------------------------------------------------

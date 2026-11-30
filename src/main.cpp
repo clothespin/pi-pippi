@@ -951,55 +951,93 @@ static void drawPetStats(const Palette& p) {
   const int TOP = 70;
   spr.fillRect(0, TOP, W, H - TOP, p.bg);
   spr.setTextSize(1);
-  int y = TOP + 16;
+
+  // Two columns wherever the panel is wide enough for them: gauges down the
+  // left, level and counters down the right. Keyed off W rather than a board
+  // #if so the next wide board inherits the layout; the 135px StampS3 keeps
+  // one stacked column, at a pitch tight enough to fit the ctx gauge too.
+  const bool twoCol = (W >= 240);
+  const int LX    = 6;                  // gauge labels
+  const int GX    = 46;                 // gauges start after the labels
+  const int CELLS = twoCol ? 10 : 8;    // graph resolution scales with width
+  const int PITCH = twoCol ? 22 : 18;
+  const int RX    = twoCol ? 190 : LX;  // right column
+  auto pctCells = [&](uint8_t pct) { return (int)pct * CELLS / 100; };
+
+  int y = TOP + 12;
 
   spr.setTextColor(p.textDim, p.bg);
-  spr.setCursor(6, y - 2); spr.print("mood");
-  uint8_t mood = statsMoodTier();
-  uint16_t moodCol = (mood >= 3) ? RED : (mood >= 2) ? HOT : p.textDim;
-  for (int i = 0; i < 4; i++) tinyHeart(54 + i * 16, y + 2, i < mood, moodCol);
-
-  y += 20;
-  spr.setCursor(6, y - 2); spr.print("fed");
-  uint8_t fed = statsFedProgress();
-  for (int i = 0; i < 10; i++) {
-    int px = 38 + i * 9;
-    if (i < fed) spr.fillCircle(px, y + 1, 2, p.body);
-    else spr.drawCircle(px, y + 1, 2, p.textDim);
+  spr.setCursor(LX, y); spr.print("mood");
+  {
+    uint8_t mood = statsMoodTier();
+    uint16_t moodCol = (mood >= 3) ? RED : (mood >= 2) ? HOT : p.textDim;
+    for (int i = 0; i < 4; i++) tinyHeart(GX + i * 16, y + 2, i < mood, moodCol);
   }
 
-  y += 20;
-  spr.setCursor(6, y - 2); spr.print("energy");
-  uint8_t en = statsEnergyTier();
-  uint16_t enCol = (en >= 4) ? 0x07FF : (en >= 2) ? 0xFFE0 : HOT;
-  for (int i = 0; i < 5; i++) {
-    int px = 54 + i * 13;
-    if (i < en) spr.fillRect(px, y - 2, 9, 6, enCol);
-    else spr.drawRect(px, y - 2, 9, 6, p.textDim);
+  y += PITCH;
+  spr.setTextColor(p.textDim, p.bg);
+  spr.setCursor(LX, y); spr.print("fed");
+  boardGauge(spr, GX, y + 1, pctCells(statsFedPercent()), CELLS, p.body, p.textDim);
+
+  y += PITCH;
+  spr.setTextColor(p.textDim, p.bg);
+  spr.setCursor(LX, y); spr.print("energy");
+  {
+    uint8_t en = statsEnergyTier();
+    uint16_t enCol = (en >= 4) ? 0x07FF : (en >= 2) ? 0xFFE0 : HOT;
+    boardGauge(spr, GX, y + 1, en, 5, enCol, p.textDim);
   }
 
-  y += 24;
-  spr.fillRoundRect(6, y - 2, 42, 14, 3, p.body);
+  y += PITCH;
+  spr.setTextColor(p.textDim, p.bg);
+  spr.setCursor(LX, y); spr.print("ctx");
+  if (tama.ctxKnown) {
+    // How much of pi's context window is spent: the only place this number
+    // appears outside pi itself, and a full gauge means a compaction is near.
+    int pct = tama.ctxPct;
+    uint16_t col = (pct >= 90) ? RED : (pct >= 70) ? HOT : p.body;
+    int endX = boardGauge(spr, GX, y + 1, pctCells((uint8_t)pct), CELLS, col, p.textDim);
+    if (twoCol) {
+      spr.setTextColor(col, p.bg);
+      spr.setCursor(endX + 4, y);
+      spr.printf("%d%%", pct);
+    }
+  } else {
+    // Empty cells plus a label: an empty gauge alone would read as a fresh
+    // window rather than a bridge that never reported one.
+    int endX = boardGauge(spr, GX, y + 1, 0, CELLS, p.textDim, p.textDim);
+    if (twoCol) {
+      spr.setTextColor(p.textDim, p.bg);
+      spr.setCursor(endX + 4, y); spr.print("n/a");
+    }
+  }
+
+  // Right column on the wide panel, continuation of the single column on the
+  // StampS3.
+  int ry = twoCol ? TOP + 12 : y + PITCH;
+  spr.fillRoundRect(RX, ry, 42, 14, 3, p.body);
   spr.setTextColor(p.bg, p.body);
-  spr.setCursor(11, y + 1); spr.printf("Lv %u", stats().level);
+  spr.setCursor(RX + 5, ry + 3); spr.printf("Lv %u", stats().level);
 
-  y += 20;
+  ry += twoCol ? 22 : 20;
+  // A touch more air between counters when the column has room for it.
+  const int RPITCH = twoCol ? 12 : 10;
   spr.setTextColor(p.textDim, p.bg);
-  spr.setCursor(6, y);
+  spr.setCursor(RX, ry);
   spr.printf("approved %u", stats().approvals);
-  spr.setCursor(6, y + 10);
+  spr.setCursor(RX, ry + RPITCH);
   spr.printf("denied   %u", stats().denials);
   uint32_t nap = stats().napSeconds;
-  spr.setCursor(6, y + 20);
+  spr.setCursor(RX, ry + 2 * RPITCH);
   spr.printf("napped   %luh%02lum", nap/3600, (nap/60)%60);
   auto tokFmt = [&](const char* label, uint32_t v, int yPx) {
-    spr.setCursor(6, yPx);
+    spr.setCursor(RX, yPx);
     if (v >= 1000000)   spr.printf("%s%lu.%luM", label, v/1000000, (v/100000)%10);
     else if (v >= 1000) spr.printf("%s%lu.%luK", label, v/1000, (v/100)%10);
     else                spr.printf("%s%lu", label, v);
   };
-  tokFmt("tokens   ", stats().tokens, y + 30);
-  tokFmt("today    ", tama.tokensToday, y + 40);
+  tokFmt("tokens   ", stats().tokens, ry + 3 * RPITCH);
+  tokFmt("today    ", tama.tokensToday, ry + 4 * RPITCH);
 }
 
 static void drawPetHowTo(const Palette& p) {

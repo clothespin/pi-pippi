@@ -167,3 +167,16 @@ void     hotReset();
 void     hotAdd(int x, int y, int w, int h, HitId id, uint8_t payload = 0);
 // Topmost rect containing (x,y), or HIT_NONE.
 HotRect  hotHit(int x, int y);
+
+// ────────────────────── gauges ──────────────────────────────────────
+// One primitive for every "n of m" readout, so the stats page cannot grow
+// three dialects of bar. `value` cells fill from the left of `max`; only the
+// cell geometry is board-specific — on the wide panel the segments sit close
+// enough to read as a single bar, while the StampS3's 135px needs a wider gap
+// or they merge into a smudge at desk distance. Colour stays the caller's
+// business (HOT/RED for a warning, the palette otherwise), so this remains a
+// drawing helper with no opinion about thresholds. Returns the x just past the
+// gauge so a caller can put a numeric readout after it without duplicating
+// the geometry.
+int boardGauge(M5Canvas& c, int x, int y, int value, int max,
+               uint16_t fill, uint16_t dim);
