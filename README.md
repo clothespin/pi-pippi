@@ -256,6 +256,13 @@ Nothing is silent if a pack has no sounds, or has three, or a sound the device
 cannot load: each event falls back to the tone that board used before sounds
 existed. A character is themed, never required.
 
+If a cue sounds too quiet, resist re-rendering the pack louder. The device applies
+a fixed master gain (`MASTER_VOLUME` in [src/sounds.cpp](src/sounds.cpp)) and
+M5Unified squares it, and squares the channel volume on top of that, so pushing
+samples toward full scale to compensate buys you clipping instead of level -- and
+the fallback tones, which share the amp, arrive shouting. Change the constant, in
+steps of about 1.4x for every +6dB, and the whole set moves together.
+
 See `characters/bufo/` for a working example and `characters/clippy/` for one
 that carries all eight sounds as well.
 
