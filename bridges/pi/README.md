@@ -145,12 +145,39 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   link first (`worker/buddy_ble.py:release_link`). Exclusivity is physical, which
   is why no lock is needed: at most one process can hold the ACL, so whoever
   connected last is the owner.
-* **Nobody chases it.** Losing the link closes the transport instead of retrying.
-  A background session that reconnected on its own would make the device
-  unreachable for the session you are using, and pinned the adapter hard enough
-  that every scan on the machine failed with `org.bluez.Error.InProgress`. The
-  worker now also unwinds its own scan and connection on SIGTERM for the same
-  reason.
+* **A drop nobody asked for is chased back -- once per keystroke.** A reset, a
+  flash, a battery swapped, a walk out of range: the link dies and no human decided
+  anything, so waiting for Enter asks you to fix something you did not do. The
+  bridge takes the buddy back by itself: first try 12s after the drop, then
+  doubling to a 20s cap, for 2 minutes (`PI_BUDDY_RECLAIM`; `0` never chases), and
+  the status line reads `reconnecting…` while it runs. Measured on hardware: forced
+  drop, link back in 11s, nobody touched anything. What funds a chase is the last
+  time the human asked for the buddy in this window -- not the fact that the window
+  had it -- and a chase is spent, not refreshed, by succeeding. That is the rule the
+  next bullet is the reason for.
+* **One chase per decision, because a fight between two chasers is invisible to
+  both of them.** Each attempt scans first, on the reasoning that a buddy another
+  window holds has stopped advertising. That is true of a window that *has* it and
+  blind to one that is *taking* it: a claim is `release_link` and then connect, and
+  the connect measured 4-6s here (11s counting the worker restart). For those seconds
+  the buddy is advertising and free, and the other window's scan lands in them. Both
+  read "free", both claim, every claim drops the other's link, and every drop re-arms
+  a chase. Measured between two windows on one machine: nine hand-overs in 56s --
+  held 3s, stolen, repeat -- each side cheerfully logging `buddy back after 11s`,
+  neither able to tell that it is the one being stolen from. It does not take two
+  operators: one window holding, one that merely had it earlier, and a reboot. A scan
+  answers "is anyone holding this", never "is anyone about to", so no delay is safe
+  to guess and a longer first wait only moves the collision. Hence: taking the pet
+  back earns no right to take it back again. Losing a link within `reclaimFightMs`
+  (30s) of having reclaimed it, with nothing typed since, is called a fight, and a
+  fight is not chased -- it logs `buddy taken by another window; press Enter here to
+  settle it`, which is true, actionable, and ends the loop on the second exchange
+  instead of the ninth. A loss after that window is an accident again and is chased:
+  a buddy that reboots every five minutes stays attached, a buddy two windows are
+  pulling does not flap. The 12s grace is what makes even the one flap rare: by then
+  the other window's claim has landed and the buddy has gone invisible. One human is
+  assumed, and it is the whole argument -- two people typing at once is a race no
+  amount of scanning can arbitrate, and it is not worth arbitrating.
 * **An approval seizes the pet.** A tool call blocked on an answer is worth
   interrupting another window for, so it claims too. If the claim fails, the
   failure cools off for 15s — otherwise a background session working through a
@@ -193,6 +220,7 @@ Environment variables (all optional; every one is read at session start):
 | `PI_BUDDY_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` |
 | `PI_BUDDY_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
 | `PI_BUDDY_ON_TIMEOUT` | `block` | `block` \| `allow` |
+| `PI_BUDDY_RECLAIM` | `120` | seconds to chase a buddy that dropped by itself; `0` never chases. One chase per press of Enter either way |
 | `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
 | `PI_BUDDY_TAG` | working directory's name | shown beside an approval on the pet |
 | `PI_BUDDY_PYTHON` | `python3` | interpreter with `bleak` |
@@ -266,6 +294,11 @@ bunx tsc --noEmit --strict --target ES2022 --module nodenext \
   every boot otherwise. `/buddy forget` unpairs.
 - **Daily token counter counts output tokens only**, since that is what pi
   reports per assistant message.
+- **A chase cannot repair a pairing.** It asks whether the buddy is free, not
+  whether it will accept the bond. If the two sides no longer share one — the
+  device's bonds were cleared, or `/buddy forget` ran on either side — every
+  attempt fails exactly the way it did before this existed, and the give-up line
+  points at Enter. Re-pair from the device's reset menu.
 - **Throughput is timed by the bridge, not the provider.** The pet's
   `prefill` and `decode` rows are token counts divided by the bridge's own
   clock: prefill is every prompt token (cache reads included) over

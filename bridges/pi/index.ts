@@ -24,6 +24,12 @@
  *   PI_BUDDY_APPROVALS=off|dangerous|all
  *   PI_BUDDY_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
  *   PI_BUDDY_ON_TIMEOUT=block|allow    default block
+ *   PI_BUDDY_RECLAIM=<sec>             how long to chase a buddy that dropped by
+ *                                      itself (reset, flash, battery swap) before
+ *                                      giving up and waiting for Enter. Default
+ *                                      120; 0 never chases. One chase per press of
+ *                                      Enter, so two windows cannot fight -- see
+ *                                      the reclaim note in README.md.
  *   PI_BUDDY_OWNER=<name>              default: git user.name, else $USER
  *   PI_BUDDY_TAG=<label>               default: the working directory's name;
  *                                      shown on the device beside an approval
@@ -197,6 +203,7 @@ export default function activate(pi: ExtensionAPI): void {
         device: process.env.PI_BUDDY_DEVICE,
         approvals: parsePolicy(process.env.PI_BUDDY_APPROVALS),
         approvalTimeoutMs: envInt(process.env.PI_BUDDY_APPROVAL_TIMEOUT, 60) * 1000,
+        reclaimMs: envInt(process.env.PI_BUDDY_RECLAIM, 120) * 1000,
         turnEvents: envFlag(process.env.PI_BUDDY_TURN_EVENTS),
         tag: guessSessionTag(),
       });
@@ -434,6 +441,10 @@ export default function activate(pi: ExtensionAPI): void {
           break;
         }
         case "forget": {
+          // Stop wanting it back before letting go of it, or the unpair below
+          // reads as an unasked-for drop and the bridge goes chasing a device the
+          // human has just told it to forget.
+          bridge.forgetDevice();
           if (bridge.connected) await bridge.sendCommand("unpair");
           store.save({ device: undefined, deviceName: undefined });
           notify(ctx, "Forgot buddy; it will not auto-connect.", "info");
@@ -577,6 +588,13 @@ export default function activate(pi: ExtensionAPI): void {
       // Two different silences: never attached here (Enter will attach) versus
       // attached and lost it (the buddy is asleep, or another window has it).
       if (!bridge.hasAttachedOnce) return setStatus(ctx, "○ buddy: standby (Enter to attach)");
+      // A third while it is being chased: no action for the human, and saying so
+      // is what keeps them from pressing Enter and interrupting the retry.
+      if (bridge.reclaiming) return setStatus(ctx, "○ buddy: reconnecting…");
+      // A fourth, and this one is not going to fix itself: the chase stopped because
+      // taking it back again would be a fight, and the human's Enter is the only
+      // thing that ends it. Without this line the pet just looks dead.
+      if (bridge.fought) return setStatus(ctx, "○ buddy: another window has it (Enter to take it back)");
       return setStatus(ctx, `○ buddy: disconnected${state.error ? ` — ${state.error}` : ""}`);
     }
     const status = bridge.status;

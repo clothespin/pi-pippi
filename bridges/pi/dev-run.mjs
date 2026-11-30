@@ -38,7 +38,8 @@ const check = (label, ok, detail = "") => {
   if (!ok) failures.push(label);
 };
 
-const log = (level, message) => console.log(`  [${level}] ${message}`);
+const at = () => new Date().toTimeString().slice(0, 8);
+const log = (level, message) => console.log(`  [${level}] ${at()} ${message}`);
 const frame = (event, line) => console.log(`${event} ${JSON.stringify(line)}`);
 
 // The simulator can answer prompts itself, which is the only way this harness
@@ -58,7 +59,7 @@ const transport = new WorkerTransport({
 
 transport.subscribe((event) => {
   if (event.type === "log") log(event.level, event.message);
-  else if (event.type === "state") console.log(`  [link] ${JSON.stringify(event.state)}`);
+  else if (event.type === "state") console.log(`  [link] ${at()} ${JSON.stringify(event.state)}`);
 });
 
 console.log(`mode=${mode} python=${process.env.PI_BUDDY_PYTHON ?? "python3"}`);
@@ -73,12 +74,16 @@ try {
     for (const device of results) console.log(`  ${device.address}  ${device.name || "(no name)"}  ${device.rssi ?? ""}`);
     check("scan returned a result", mode === "ble" ? results.length >= 0 : results.length === 1, `${results.length} device(s)`);
   } else {
-    await transport.connect(valueOf("--target", process.env.PI_BUDDY_DEVICE));
-    check("link is up", transport.state.connected, transport.state.error ?? transport.state.name ?? "");
-
-    const bridge = new BuddyBridge(transport, new MemoryStateStore());
+    const target = valueOf("--target", process.env.PI_BUDDY_DEVICE);
+    // The bridge narrates the link policy (a reclaim says so), and a harness that
+    // only listened to the transport would watch it happen without hearing a word.
+    // It also has to be built and started before the link comes up: the reclaim
+    // policy is keyed on the edge from connected to not, and a bridge that
+    // subscribes after the connect never saw one to begin with.
+    const bridge = new BuddyBridge(transport, new MemoryStateStore(), { onLog: log });
     await bridge.start({
       owner: "Dev",
+      device: target,
       // Fixed rather than derived from the cwd, so "[dev]" on the pet always
       // means this harness and never an accidental match with a real session.
       tag: "dev",
@@ -88,6 +93,14 @@ try {
       minSnapshotGapMs: 200,
       approvalTimeoutMs: 15_000,
     });
+    if (target) await bridge.connectTo(target);
+    else {
+      await transport.connect();
+      // The worker chose the device; the bridge has to be told which one, or it
+      // has no address to look for when the link drops.
+      if (transport.state.address) bridge.config.device = transport.state.address;
+    }
+    check("link is up", transport.state.connected, transport.state.error ?? transport.state.name ?? "");
 
     bridge.noteAgentStart();
     bridge.noteToolStart("t1", "bash", "ls -la");
@@ -118,7 +131,30 @@ try {
       check("folder push", result.ok, result.error ?? "");
     }
 
-    if (!has("--keep")) {
+    if (has("--keep")) {
+      // Hold the radio until told otherwise. Falling through here would reach the
+      // process.exit at the bottom, take the worker with it, and make --keep the
+      // opposite of what it advertises -- and a link that does not outlive the line
+      // that opened it cannot be used to watch anything, a reclaim least of all.
+      console.log("  [keep] holding the link; Ctrl-C to release");
+      await new Promise((resolve) => {
+        // A signal listener does not hold the event loop, and the bridge's own
+        // timers are deliberately unref'd, so without a ref'd handle of our own
+        // node reports an unsettled top-level await and leaves.
+        const hold = setInterval(() => {}, 1_000);
+        const stop = () => {
+          clearInterval(hold);
+          process.off("SIGINT", stop);
+          process.off("SIGTERM", stop);
+          resolve();
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      // Only a signal gets here, and it should leave the way pi does: a goodbye
+      // snapshot and a closed worker, not an orphaned python holding the ACL.
+      await bridge.stop();
+    } else {
       await new Promise((resolve) => setTimeout(resolve, 300));
       await bridge.stop();
     }

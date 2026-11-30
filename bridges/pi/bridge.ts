@@ -26,6 +26,7 @@ import {
   type Phase,
   type Snapshot,
   type TurnEvent,
+  type UsageInfo,
   clampSnapshot,
   encodeLine,
   encodeSnapshot,
@@ -77,6 +78,12 @@ export interface BridgeConfig {
   owner?: string;
   /** Saved device address/name; empty means "only connect on demand". */
   device?: string;
+  /**
+   * Advertised name of that device, kept alongside the address because a scan
+   * is how the bridge checks whether the buddy is free to be taken back, and a
+   * buddy saved by name (PI_BUDDY_DEVICE) has no address to compare.
+   */
+  deviceName?: string;
   approvals: ApprovalPolicy;
   /** ms to wait for a decision on the device before giving up. 0 = forever. */
   approvalTimeoutMs: number;
@@ -91,6 +98,27 @@ export interface BridgeConfig {
    * from another pi process before asking in the terminal instead.
    */
   claimBudgetMs: number;
+  /**
+   * How long to keep taking the buddy back after it fell off a live link with
+   * nobody asking for it -- a reset, a flash, a battery swap, a walk out of
+   * range. 0 means never: let go of the radio and wait for Enter.
+   */
+  reclaimMs: number;
+  /**
+   * Pause before the first auto-reclaim. Two reasons it is not small: the buddy
+   * is still in its bootloader for the first seconds after a reset, and another
+   * window's claim takes 4-6s to land (release_link, then connect), so a hasty
+   * scan sees a buddy that is merely mid-claim and takes it off them.
+   */
+  reclaimFirstMs: number;
+  /**
+   * Losing the link this soon after an auto-reclaim means somebody took it back,
+   * not that the buddy fell over again, and chasing that is a fight: each claim
+   * is the drop that arms the other side. One session therefore gets one chase
+   * per human decision -- see `intentAt`. Measured on hardware before that rule
+   * existed: nine hand-overs in 56s between two windows, no human involved.
+   */
+  reclaimFightMs: number;
   /**
    * Short label for this session, sent with a pending permission prompt so the
    * device can show which pi window is asking. Deliberately not persisted: a tag
@@ -108,6 +136,9 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   turnEvents: false,
   minSnapshotGapMs: 400,
   claimBudgetMs: 3_000,
+  reclaimMs: 120_000,
+  reclaimFirstMs: 12_000,
+  reclaimFightMs: 30_000,
 };
 
 export interface ApprovalRequest {
@@ -136,6 +167,14 @@ export interface ApprovalRequest {
  * the terminal. Enter and `/buddy connect` are human decisions and ignore this.
  */
 const CLAIM_COOLDOWN_MS = 15_000;
+
+// Auto-reclaim cadence, after the grace in DEFAULT_CONFIG. The gap doubles so a
+// buddy that is switched off costs one short scan every twenty seconds rather
+// than a hammering on the adapter -- a wedged `org.bluez.Error.InProgress` is
+// what an unbounded retry loop left behind last time this was tried.
+const RECLAIM_MAX_DELAY_MS = 20_000;
+/** How long to listen for advertisements before deciding the buddy is not there. */
+const RECLAIM_SCAN_MS = 2_500;
 
 async function withBudget(work: Promise<void>, budgetMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -256,6 +295,26 @@ export class BuddyBridge {
   private everLinkUp = false;
   private claimFailedAt = 0;
   private claimInFlight?: Promise<void>;
+  /** Non-null between an unasked-for link drop and either getting it back or giving up. */
+  private reclaim?: { deadline: number; delay: number; startedAt: number };
+  private reclaimTimer?: ReturnType<typeof setTimeout>;
+  private reclaimScanning = false;
+  /**
+   * When the human last said this window should have the buddy: typed in it, picked
+   * a device, `/buddy on`. 0 until they do. This is the authority a chase is drawn
+   * from, and unlike a link it is not refreshed by taking the buddy back -- which
+   * is the whole reason two windows can no longer chase each other in circles.
+   */
+  private intentAt = 0;
+  /** When an auto-reclaim last handed this session the link. 0 = never. */
+  private autoHeldAt = 0;
+  /**
+   * Set when a link was lost to another window right after this one took it back
+   * automatically, so the chase stopped rather than gave up. It is the difference
+   * between a status line that says "disconnected" and one that says what actually
+   * happened and what ends it, and it clears on the next decision at the keyboard.
+   */
+  private foughtAway = false;
 
   constructor(transport: BridgeTransport, store: StateStore, events: BridgeEvents = {}) {
     this.transport = transport;
@@ -306,6 +365,7 @@ export class BuddyBridge {
   async stop(): Promise<void> {
     const wasOpen = this.sessionOpen;
     this.sessionOpen = false;
+    this.endReclaim();
     this.stopTimers();
     this.rejectActivePrompt("unavailable");
     if (wasOpen && this.connected) {
@@ -325,9 +385,12 @@ export class BuddyBridge {
     this.enabled = enabled;
     this.store.save({ enabled });
     if (!enabled) {
+      this.endReclaim();
       void this.transport.close().catch(() => undefined);
       this.stopTimers();
     } else {
+      this.intentAt = Date.now();
+      this.foughtAway = false;
       this.startTimers();
       void this.connect();
     }
@@ -354,6 +417,22 @@ export class BuddyBridge {
     return this.transport.state.connected;
   }
 
+  /**
+   * True between an unasked-for link drop and getting the buddy back (or giving
+   * up): the difference between "disconnected" and "disconnected, working on it".
+   */
+  get reclaiming(): boolean {
+    return this.reclaim !== undefined;
+  }
+
+  /**
+   * True while the last word on this link belongs to another window: we stopped
+   * chasing because chasing it would be a fight, and only Enter here changes that.
+   */
+  get fought(): boolean {
+    return this.foughtAway;
+  }
+
   get state(): TransportState {
     return this.transport.state;
   }
@@ -368,19 +447,24 @@ export class BuddyBridge {
 
   /** Remember a device and (re)connect to it. */
   async connectTo(target: string, name?: string): Promise<void> {
+    this.intentAt = Date.now();
+    this.foughtAway = false;
     this.store.save({ device: target, deviceName: name });
     this.config.device = target;
+    if (name !== undefined) this.config.deviceName = name;
     await this.connect();
   }
 
   /**
    * Connect, taking the link from another pi session if it holds one.
    *
-   * Every caller is a human decision: Enter in this window (noteUserInput),
-   * `/buddy connect`, `/buddy on`, or a tool call that needs an answer from a
-   * background session. Nothing here retries on its own -- if it did, N open
-   * sessions would each reconnect the moment the pet dropped, which is worse than
-   * not connected because it makes the adapter unusable for all of them.
+   * Every caller is a human decision -- Enter in this window (noteUserInput),
+   * `/buddy connect`, `/buddy on`, a tool call that needs an answer from a
+   * background session -- except the reclaim ladder, which calls it on its own
+   * schedule and is bounded by chaseable() and inFight() instead. Nothing here
+   * retries on its own: if it did, N open sessions would each reconnect the moment
+   * the pet dropped, which is worse than not connected because it makes the
+   * adapter unusable for all of them.
    */
   async connect(): Promise<void> {
     if (!this.enabled || !this.sessionOpen) return;
@@ -388,6 +472,18 @@ export class BuddyBridge {
     await this.transport.claim(this.config.device).catch((error) => {
       this.events.onLog?.("error", `connect failed: ${errorMessage(error)}`);
     });
+  }
+
+  /**
+   * `/buddy forget`: this session stops wanting the device, so the reclaim policy
+   * stops chasing it. The store is the caller's to clear (it also drops the
+   * pairing), and the bridge keeps working: typing here just has nothing to
+   * attach to until a scan finds a buddy again.
+   */
+  forgetDevice(): void {
+    this.endReclaim();
+    this.config.device = undefined;
+    this.config.deviceName = undefined;
   }
 
   /**
@@ -401,6 +497,12 @@ export class BuddyBridge {
    * on every Enter.
    */
   noteUserInput(): void {
+    // Stamped before the early returns: typing here is what authorizes a chase
+    // later, and that has to be recorded even when this window already has the
+    // buddy and there is nothing to connect. It also ends a lost fight, which is
+    // exactly what the message asking for Enter is on about.
+    this.intentAt = Date.now();
+    this.foughtAway = false;
     if (!this.enabled || this.connected) return;
     if (this.claimInFlight) return;
     const claim = this.connect();
@@ -597,6 +699,7 @@ export class BuddyBridge {
       return;
     }
     if (persisted.device && !explicit.has("device")) this.config.device = persisted.device;
+    if (persisted.deviceName && !explicit.has("deviceName")) this.config.deviceName = persisted.deviceName;
     if (persisted.approvals && !explicit.has("approvals")) this.config.approvals = persisted.approvals;
     if (persisted.enabled !== undefined) this.enabled = persisted.enabled;
     this.dayEpoch = localMidnightEpoch();
@@ -736,6 +839,8 @@ export class BuddyBridge {
       this.linkUp = true;
       this.everLinkUp = true;
       this.claimFailedAt = 0;
+      this.foughtAway = false;
+      this.noteReclaimed();
       // One-shot on connect: time sync then owner (REFERENCE.md).
       this.transport.write(encodeLine(timeSync()));
       if (this.config.owner) {
@@ -747,14 +852,175 @@ export class BuddyBridge {
       const wasUp = this.linkUp;
       this.linkUp = false;
       if (wasUp && this.enabled) {
-        // The pet is gone: another session's Enter took it, or it fell asleep.
-        // Let go of the radio instead of holding a reconnect loop open, since a
-        // background session that keeps retrying makes the device unreachable
-        // for the session the human is in. It comes back on the next Enter.
-        void this.transport.close().catch(() => undefined);
+        // The pet is gone, and the two ways that happens are indistinguishable
+        // from here: the human took it to another window, or nobody did anything.
+        // A chase is allowed for the second reading, and what makes it safe is
+        // that a chase is paid for out of the human's last decision rather than
+        // out of the link itself, so taking the buddy back never earns the right
+        // to take it back again. See inFight() and armReclaim().
+        if (this.inFight()) {
+          this.foughtAway = true;
+          this.events.onLog?.(
+            "warn",
+            "buddy taken by another window; press Enter here to settle it",
+          );
+          void this.transport.close().catch(() => undefined);
+        } else if (this.chaseable()) this.armReclaim();
+        else void this.transport.close().catch(() => undefined);
       }
       this.rejectActivePrompt("unavailable");
     }
+  }
+
+  /**
+   * True when there is a saved buddy worth chasing, the human has asked for it
+   * here at some point, and nothing in this session says "leave it alone"
+   * (`/buddy off`, session_shutdown -- both of which `endReclaim` and clear any
+   * timer already running).
+   *
+   * The human-input term is not decoration: a session only ever reaches for the
+   * buddy without being asked if somebody has typed in it. A background agent that
+   * attached through an approval has no such credit, so when the human's Enter in
+   * another window takes the pet, the background session lets go instead of
+   * helping itself back.
+   */
+  private chaseable(): boolean {
+    return (
+      this.sessionOpen &&
+      this.config.reclaimMs > 0 &&
+      this.intentAt > 0 &&
+      (this.config.device ?? "") !== ""
+    );
+  }
+
+  /**
+   * True when this link was lost to a fight rather than to an accident: we took
+   * the buddy back ourselves a moment ago, nothing since then came from the
+   * keyboard, and now the link is gone again. Nobody resets a buddy twice in three
+   * seconds; the other window reclaimed it, and its claim was the drop. Chasing
+   * that is how two windows trade the pet forever, because every claim is exactly
+   * the event that arms the other side -- so it stops here, out loud, and Enter
+   * settles it wherever the human wants it.
+   */
+  private inFight(): boolean {
+    if (this.autoHeldAt === 0) return false;
+    if (this.intentAt > this.autoHeldAt) return false;
+    return Date.now() - this.autoHeldAt <= this.config.reclaimFightMs;
+  }
+
+  /**
+   * Take back a buddy that dropped by itself, on the strength of the last time a
+   * human asked for it in this window.
+   *
+   * Each attempt asks whether the buddy is advertising first, which is the closest
+   * thing to asking whether another window has it: a connected peripheral stops
+   * advertising, so a buddy a window *holds* cannot be found. What the scan cannot
+   * see is a window *claiming* -- a claim is release_link and then a 4-6s connect,
+   * and for those seconds the buddy is advertising and looks free to everybody.
+   * That is why the scan is not what keeps two windows honest, and cannot be: the
+   * rule is that a chase is spent from the human's decision, so a fight is over by
+   * the second exchange (inFight), and the grace above is what makes the first one
+   * rare. Between them: one flap worst case, no loop, and Enter ends it.
+   *
+   * The transport is closed on the way in deliberately: the worker's own
+   * connection loop reconnects with no idea who might be holding the link, and
+   * this policy belongs to the bridge.
+   */
+  private armReclaim(): void {
+    void this.transport.close().catch(() => undefined);
+    if (this.reclaim) return;
+    const now = Date.now();
+    this.reclaim = {
+      deadline: now + this.config.reclaimMs,
+      delay: this.config.reclaimFirstMs,
+      startedAt: now,
+    };
+    this.events.onLog?.("info", "buddy link lost; taking it back");
+    this.scheduleReclaim();
+  }
+
+  private scheduleReclaim(): void {
+    if (!this.reclaim) return;
+    clearTimeout(this.reclaimTimer);
+    this.reclaimTimer = setTimeout(() => {
+      this.reclaimTimer = undefined;
+      void this.reclaimOnce();
+    }, this.reclaim.delay);
+    this.reclaimTimer.unref?.();
+  }
+
+  private async reclaimOnce(): Promise<void> {
+    const cycle = this.reclaim;
+    if (!cycle || !this.enabled || !this.sessionOpen) return this.endReclaim();
+    if (this.connected) return this.endReclaim();
+    // A scan while the human's own claim is in flight would race it, and losing
+    // that race means nothing good: their Enter is the newer decision.
+    if (this.claimInFlight || this.reclaimScanning) {
+      this.scheduleReclaim();
+      return;
+    }
+    if (Date.now() >= cycle.deadline) {
+      this.endReclaim();
+      this.events.onLog?.(
+        "warn",
+        `buddy did not come back after ${Math.max(1, Math.round(this.config.reclaimMs / 1000))}s; press Enter here to attach it`,
+      );
+      return;
+    }
+    this.reclaimScanning = true;
+    const waiting = await this.buddyWaiting();
+    this.reclaimScanning = false;
+    // Either the timer was cancelled (a claim landed, the bridge was turned off)
+    // or a newer drop re-armed it while the scan was out; either way this
+    // continuation has no business scheduling a second attempt on top of it.
+    if (!this.reclaim) return;
+    if (waiting) {
+      await this.connect();
+      // Only a claim that came from this chase counts as taking it by ourselves.
+      // Stamping the human's Enter as well would make the next unremarkable drop
+      // look like a fight and refuse a chase the human just asked for.
+      if (this.connected) this.autoHeldAt = Date.now();
+    }
+    if (!this.reclaim || this.connected) return;
+    cycle.delay = Math.min(cycle.delay * 2, RECLAIM_MAX_DELAY_MS);
+    this.scheduleReclaim();
+  }
+
+  /**
+   * Is the buddy awake and unclaimed right now? A scan that fails and a scan
+   * that found nothing get the same answer -- not found -- and both mean "ask
+   * again later" rather than "grab it anyway", so a busy adapter cannot turn
+   * into a link stolen from another window.
+   */
+  private async buddyWaiting(): Promise<boolean> {
+    const device = (this.config.device ?? "").trim().toLowerCase();
+    const name = (this.config.deviceName ?? "").trim().toLowerCase();
+    if (!device) return false;
+    try {
+      const seen = await this.transport.scan(RECLAIM_SCAN_MS);
+      return seen.some((r) => {
+        const address = (r.address ?? "").trim().toLowerCase();
+        const found = (r.name ?? "").trim().toLowerCase();
+        return address === device || (found !== "" && found === name);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  /** Stop chasing without a word: used when something else already explained it. */
+  private endReclaim(): void {
+    clearTimeout(this.reclaimTimer);
+    this.reclaimTimer = undefined;
+    this.reclaim = undefined;
+  }
+
+  /** Called from the link-up edge: the chase is over, and it worked. */
+  private noteReclaimed(): void {
+    if (!this.reclaim) return;
+    const secs = Math.max(1, Math.round((Date.now() - this.reclaim.startedAt) / 1000));
+    this.endReclaim();
+    this.events.onLog?.("info", `buddy back after ${secs}s`);
   }
 
   // ------------------------------------------------------------- device lines
