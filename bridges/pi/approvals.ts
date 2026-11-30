@@ -154,8 +154,10 @@ function strictlyInside(root: string, abs: string): boolean {
  * allowed to be over-eager, not wrong.
  */
 function deletesOnlyScratch(command: string, root: string): boolean {
+  const segments = splitSegments(command);
+  if (!segments) return false; // unterminated quote: we do not know the argv
   let sawGatedRm = false;
-  for (const segment of command.split(SHELL_SEGMENT)) {
+  for (const segment of segments) {
     const argv = tokenize(segment);
     // `FOO=bar rm -rf /tmp/x` still runs rm.
     while (argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) argv.shift();
@@ -185,15 +187,66 @@ function deletesOnlyScratch(command: string, root: string): boolean {
 }
 
 /**
- * Shell control operators: each side is its own command, with its own argv.
+ * Shell control operators, but only the ones that are not inside quotes.
  *
- * Split before tokenizing, so this is not quote-aware: `rm -rf "/tmp/x|/etc/y"`
- * is read as two segments. Only the reading where the quoted text is a filename
- * containing a pipe -- which then does not exist, so the delete is a no-op -- and
- * every real operand is still gated. A quote-aware splitter for one such filename
- * is not worth the state machine.
+ * The naive regex split is unsound and this is the command that proves it:
+ * `rm -rf "/tmp/x|/.."` splits into `rm -rf "/tmp/x` and `/.."`, so the parser
+ * checks an operand that is a *prefix* of the real one -- `/tmp/x`, a scratch
+ * child, exempt -- while the shell deletes `/tmp`, which the rule says is never
+ * exempt. Reading a truncated operand as if it were the whole path is the bug;
+ * refusing to read the command at all is not. So splitting tracks quote state,
+ * and an unbalanced quote makes the whole command ungovernable: we keep the
+ * prompt rather than guess at an argv we never parsed.
  */
-const SHELL_SEGMENT = /&&|\|\||[;\n|]/;
+export function splitSegments(command: string): string[] | undefined {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | "" = "";
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string;
+    if (quote) {
+      // Backslash is inert inside single quotes, live inside double ones.
+      if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+        current += ch + command[i + 1];
+        i++;
+      } else if (ch === quote) {
+        // Keep it. This function only finds boundaries; dropping the closing quote
+        // would leave tokenize() reading an unbalanced string, and `rm -rf "/tmp/a"
+        // "/.."` becomes one operand `/tmp/a "/..` -- a scratch child, exempt --
+        // with the traversal operand swallowed instead of poisoning the verdict.
+        current += ch;
+        quote = "";
+      } else current += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      current += ch + command[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    const pair = command.slice(i, i + 2);
+    if (pair === "&&" || pair === "||") {
+      segments.push(current);
+      current = "";
+      i++;
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "|") {
+      segments.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (quote) return undefined; // unterminated quote: no trustworthy argv
+  segments.push(current);
+  return segments;
+}
 
 /** Glob, expansion or escape we would have to resolve the way a shell does. */
 const SHELL_EXPANSION = /[$*?{}[\]`\\]/;

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { after, before, test } from "node:test";
 
-import { classifyToolCall, previewInput } from "../approvals.ts";
+import { classifyToolCall, previewInput, splitSegments } from "../approvals.ts";
 
 /** Never created on disk; only compared against. Not under any scratch root. */
 const CWD = join(sep, "work", "buddy-approvals");
@@ -123,6 +123,68 @@ test("expansion we would have to evaluate like a shell stays gated", () => {
   rmGated("rm -rf /tmp/x[0-9]");
   rmGated("rm -rf $HOME/x");
   rmGated("rm -rf ~+/x");
+});
+
+/*
+ * Splitting the command into segments is where a quote-blind reader is not merely
+ * imprecise but wrong. `rm -rf "/tmp/x|/.."` looks like two segments to a regex
+ * split on `|`, whose first operand `/tmp/x` is a scratch child and therefore
+ * exempt -- while the shell deletes one argument, `/tmp/x|/..`, which is `/tmp`
+ * itself. The exemption for the thing the rule refuses to exempt would be handed
+ * out by the parser. So segments are read with quote state, and the only case we
+ * cannot read at all -- an unterminated quote -- keeps its prompt.
+ */
+test("a quoted operator is one argument, not a segment boundary", () => {
+  // The case above, made concrete: `/..` is inside the quotes, so the operand is
+  // the parent of scratch and nothing here is exempt.
+  rmGated('rm -rf "/tmp/x|/.."');
+  rmGated('rm -rf "/tmp/a" "/.."');
+  rmGated('rm -rf "/tmp/x;/y" "/.."');
+  // Operators that are quoted belong to a filename, so this is one delete of a
+  // scratch child and not several commands. (Deliberately no `/etc` in the text:
+  // a path-named dangerous pattern matches a bare mention of it anywhere, which
+  // is a separate pre-existing over-match and would hide what is under test.)
+  for (const weird of ["a;b", "a|b", "a&&b"]) {
+    mkdirSync(join(mine, weird), { recursive: true });
+    rmFree(`rm -rf "${join(mine, weird)}"`);
+  }
+  // A quote that never closes means we never saw a trustworthy argv. Gate it even
+  // though the delete we did parse is fine.
+  rmGated(`rm -rf ${mine} "`);
+});
+
+/*
+ * The symptom above lived in the splitter, not the rules, so the splitter is
+ * asserted directly. The property that matters is that it only finds boundaries:
+ * consuming a closing quote leaves the next reader with an unbalanced string, and
+ * `rm -rf "/tmp/a" "/.."` collapses to a single operand -- a scratch child, and
+ * exempt -- with the traversal swallowed rather than poisoning the verdict.
+ */
+test("splitting finds boundaries and changes nothing else", () => {
+  assert.deepEqual(splitSegments(`rm -rf "/tmp/a" "/.."`), [`rm -rf "/tmp/a" "/.."`]);
+  assert.deepEqual(splitSegments(`rm -rf "/tmp/a;b" "/.."`), [`rm -rf "/tmp/a;b" "/.."`]);
+  assert.deepEqual(splitSegments(`echo "a b"`), [`echo "a b"`]);
+  assert.deepEqual(splitSegments(`echo 'a b'`), [`echo 'a b'`]);
+  assert.deepEqual(splitSegments(`rm -rf /tmp/a && rm -rf /etc`), [`rm -rf /tmp/a `, ` rm -rf /etc`]);
+  assert.deepEqual(splitSegments(`rm -rf /tmp/a; rm -rf /etc`), [`rm -rf /tmp/a`, ` rm -rf /etc`]);
+  // A quoted operator in one word must not end the command there.
+  assert.deepEqual(splitSegments(`rm -rf "a|b" /tmp/c`), [`rm -rf "a|b" /tmp/c`]);
+  // Unbalanced: no answer, which the caller reads as "keep the prompt".
+  assert.equal(splitSegments(`rm -rf "/tmp/a`), undefined);
+  assert.equal(splitSegments(`rm -rf '/tmp/a`), undefined);
+  // An escaped operator is literal, not a boundary.
+  // A backslash needs to survive the JS literal to be a shell escape at all.
+  assert.deepEqual(splitSegments("rm -rf a\\;b"), ["rm -rf a\\;b"]);
+});
+
+test("quotes do not confuse the operators that are really there", () => {
+  // `|` outside quotes: the second half is a command, not an operand, so the only
+  // delete is the scratch child. `/..` as a command does not run.
+  rmFree(`rm -rf ${mineDeep} | tee /dev/null`);
+  // A quoted operator in an unrelated segment must not launder this one.
+  rmGated(`echo "a|b" && rm -rf /etc`);
+  // Half of the command is exempt, half is not; the half that is not decides.
+  rmGated(`rm -rf "${mine}" && rm -rf /etc`);
 });
 
 test("a symlink out of scratch is not scratch", () => {
