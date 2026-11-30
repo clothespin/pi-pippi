@@ -984,6 +984,19 @@ static void tinyHeart(int x, int y, bool filled, uint16_t col) {
   }
 }
 
+// Money as the panel shows it: two decimals, a leading $ for dollars and for the
+// currency nobody named, and the code spelled out otherwise. No thousands
+// separators -- the field is a handful of characters wide and a comma in "12,345.67"
+// is a character that could have been a digit. Amounts arrive in minor units and are
+// unsigned by contract, so there is no negative to format.
+static void fmtMoney(char* out, size_t n, uint32_t minor, const char* cur) {
+  if (cur[0] == 0 || strcmp(cur, "USD") == 0) {
+    snprintf(out, n, "$%lu.%02lu", (unsigned long)(minor / 100), (unsigned long)(minor % 100));
+  } else {
+    snprintf(out, n, "%lu.%02lu %s", (unsigned long)(minor / 100), (unsigned long)(minor % 100), cur);
+  }
+}
+
 static void drawPetStats(const Palette& p) {
   const int TOP = 70;
   spr.fillRect(0, TOP, W, H - TOP, p.bg);
@@ -1046,6 +1059,76 @@ static void drawPetStats(const Palette& p) {
     if (twoCol) {
       spr.setTextColor(p.textDim, p.bg);
       spr.setCursor(endX + 4, y); spr.print("n/a");
+    }
+  }
+
+  // ------------------------------------------------------------ usage rows
+  //
+  // What the account behind this session has left, one row per counter the
+  // provider reports.
+  //
+  // A list rather than a single gauge because a subscription is not one number:
+  // Claude has a five-hour window, a seven-day window, and a second seven-day
+  // window scoped to one model family, and any single gauge showing those would
+  // have to average things that reset on different clocks. The bridge sorts them
+  // tightest first, so the top row is the one most likely to be the reason the next
+  // request fails.
+  //
+  // Green cells that drain, which is the opposite of the ctx gauge above it on
+  // purpose: that one fills as the window is used, and this one is what is left to
+  // spend. Below the threshold a bar blinks, because at that point the number is no
+  // longer information but a reason to look up.
+  if (tama.usageKnown) {
+    // The narrow panel has room for one row and no more: its stats column is a
+    // single running list, and a second and third row would push the lifetime
+    // counters off the bottom of the screen. Since the rows arrive sorted, what it
+    // shows is the binding one.
+    const uint8_t show = twoCol ? tama.usageCount : (uint8_t)(tama.usageCount > 1 ? 1 : tama.usageCount);
+    for (uint8_t i = 0; i < show; i++) {
+      const TamaState::UsageMeter& u = tama.usage[i];
+      y += PITCH;
+      spr.setTextColor(p.textDim, p.bg);
+      spr.setCursor(LX, y);
+      // The gutter is 40px and a tag worked out from a provider's own identifier can
+      // be as long as the wire allows, so it is cut to what fits rather than allowed
+      // to run under the gauge. Measured rather than counted, because the font's
+      // advance is the only authority on how wide a glyph is.
+      char tag[sizeof(u.tag)];
+      strcpy(tag, u.tag);
+      for (size_t n = strlen(tag); n > 0 && spr.textWidth(tag) > (unsigned)(GX - LX - 2); n--) {
+        tag[n - 1] = '\0';
+      }
+      spr.print(tag);
+
+      if (u.hasPct) {
+        bool alarm  = tama.usageLowPct > 0 && u.pct < tama.usageLowPct;
+        // Half a second on, half off: quick enough to catch the eye from across a
+        // desk, slow enough not to strobe beside a moving character.
+        bool lit    = ((millis() / 500) & 1) != 0;
+        uint16_t col = alarm ? (lit ? RED : p.textDim) : GREEN;
+        int endX = boardGauge(spr, GX, y + 1, pctCells(u.pct), CELLS, col, p.textDim);
+        if (twoCol) {
+          spr.setTextColor(col, p.bg);
+          spr.setCursor(endX + 4, y);
+          spr.printf("%u%%", (unsigned)u.pct);
+        }
+      } else {
+        // Money has no ceiling to draw, so it is a number and not a gauge. What is
+        // left comes first; what has gone follows it in the dim colour and with the
+        // sign a statement would use, which reads as a debit rather than as an
+        // account in the red. On the narrow panel only the balance fits, and a
+        // balance is the half a person glances for.
+        char left[16], spent[16];
+        left[0] = spent[0] = 0;
+        if (u.hasLeft) fmtMoney(left, sizeof(left), u.leftMinor, u.cur);
+        if (u.hasUsed) fmtMoney(spent, sizeof(spent), u.usedMinor, u.cur);
+        spr.setTextColor(p.text, p.bg);
+        spr.setCursor(GX, y);
+        if (left[0] && spent[0] && twoCol) spr.printf("%s -%s", left, spent);
+        else if (left[0])                  spr.print(left);
+        else if (spent[0])                 spr.print(spent);
+        else                               spr.print("n/a");
+      }
     }
   }
 

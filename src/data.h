@@ -32,6 +32,41 @@ struct TamaState {
   // status LED's two breathing rates. PHASE_NONE for an older bridge, which is
   // why the LED falls back to the slow cycle rather than going dark.
   uint8_t  phase;
+
+  // ---------------------------------------------------------------------
+  // What the account has left, one row per counter the provider reports.
+  //
+  // A list because a subscription is not one number: Claude has a five-hour
+  // window, a seven-day window and a second seven-day window scoped to one model
+  // family, and a single gauge would have to average things that reset on
+  // different clocks to show them. Each row carries the short tag the bridge
+  // derived from the window's length ("5h", "7d", "7d*"), which is the only thing
+  // on the panel telling these apart.
+  //
+  // Absent means the session has no usage service, and no rows are drawn: a blank
+  // bar would read as an exhausted account, which is the one thing worse than
+  // saying nothing.
+  // ---------------------------------------------------------------------
+  static const uint8_t USAGE_MAX = 3;
+  struct UsageMeter {
+    char     tag[7];      // ASCII, from the bridge; the field's whole alphabet
+    uint8_t  pct;         // percent left, valid when hasPct
+    bool     hasPct;
+    uint32_t leftMinor;   // money, minor units, valid when hasLeft
+    uint32_t usedMinor;
+    bool     hasLeft, hasUsed;
+    char     cur[4];      // three-letter currency, empty when unknown
+  };
+  uint8_t     usageCount;
+  UsageMeter  usage[USAGE_MAX];
+  // Below this percentage a bar blinks. Ships 5; the bridge sends it only when the
+  // person running it chose something else, so the ordinary wire says nothing and
+  // this default stands.
+  uint8_t     usageLowPct;
+  // False until a report arrives, so a panel that has never been told shows no
+  // rows rather than three empty ones.
+  bool        usageKnown;
+
   uint32_t lastUpdated;
   char     msg[24];
   bool     connected;
@@ -153,6 +188,57 @@ static void _applyJson(const char* line, TamaState* out) {
   const char* ph = doc["phase"];
   out->phase = !ph ? PHASE_NONE : strcmp(ph, "decode")  == 0 ? PHASE_DECODE
                        : strcmp(ph, "prefill") == 0 ? PHASE_PREFILL : PHASE_NONE;
+  // ---------------------------------------------------------------- usage
+  //
+  // Whole-array semantics: a snapshot either carries the rows it wants drawn or it
+  // carries nothing at all, in which case the rows and the fact that we ever knew
+  // both go. Holding on to the last reading would be holding on to a percentage of
+  // someone's allowance that may have reset, on a screen that cannot say when.
+  //
+  // Nothing to draw is also how a bridge that has no usage service arrives, so the
+  // whole block is ordinary and not an error path.
+  out->usageCount  = 0;
+  out->usageLowPct = 5;
+  JsonObject usage = doc["usage"];
+  if (!usage.isNull()) {
+    // An explicit threshold, clamped into the range the blink can mean anything
+    // in; 0 means never blink, which someone may genuinely want.
+    uint32_t low = usage["low"] | 5;
+    out->usageLowPct = (uint8_t)(low > 100 ? 100 : low);
+
+    JsonArray meters = usage["meters"];
+    for (JsonObject meter : meters) {
+      if (out->usageCount >= TamaState::USAGE_MAX) break;
+      TamaState::UsageMeter& u = out->usage[out->usageCount];
+      memset(&u, 0, sizeof(u));
+
+      // The tag is what tells two windows apart, so a meter without a usable one is
+      // dropped rather than drawn anonymous: an unlabelled bar invites reading one
+      // counter as another, which is the exact confusion the tags exist to prevent.
+      if (const char* tag = meter["tag"]) {
+        strncpy(u.tag, tag, sizeof(u.tag) - 1);
+      }
+      u.tag[sizeof(u.tag) - 1] = 0;
+      if (u.tag[0] == 0) continue;
+
+      if (meter["pct"].is<uint32_t>()) {
+        uint32_t pct = meter["pct"];
+        u.pct    = (uint8_t)(pct > 100 ? 100 : pct);
+        u.hasPct = true;
+      }
+      if (meter["left"].is<uint32_t>()) { u.leftMinor = meter["left"]; u.hasLeft = true; }
+      if (meter["used"].is<uint32_t>()) { u.usedMinor = meter["used"]; u.hasUsed = true; }
+      if (const char* cur = meter["cur"]) {
+        strncpy(u.cur, cur, sizeof(u.cur) - 1);
+        u.cur[sizeof(u.cur) - 1] = 0;
+      }
+      // A meter with neither a percentage nor money has nothing to say.
+      if (!u.hasPct && !u.hasLeft && !u.hasUsed) continue;
+      out->usageCount++;
+    }
+  }
+  out->usageKnown = out->usageCount > 0;
+
   const char* m = doc["msg"];
   if (m) { strncpy(out->msg, m, sizeof(out->msg)-1); out->msg[sizeof(out->msg)-1]=0; }
   JsonArray la = doc["entries"];

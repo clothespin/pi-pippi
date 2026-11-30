@@ -199,6 +199,20 @@ Environment variables (all optional; every one is read at session start):
 | `PI_BUDDY_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
 | `PI_BUDDY_WIRE_LOG` | — | append every tx/rx line to a file |
 | `PI_BUDDY_STATE_DIR` | `$XDG_CACHE_HOME/pi-buddy` | where the device address, owner and daily token counter live |
+| `PI_BUDDY_USAGE_INTERVAL` | `300` | seconds between usage queries; `0` leaves the usage rows off |
+| `PI_BUDDY_USAGE_LOW` | `5` | percentage under which a usage bar blinks red |
+| `PI_BUDDY_USAGE_SPEC` | — | draw these meters instead of asking a provider — see below |
+
+`PI_BUDDY_USAGE_SPEC` exists because there are sessions whose usage cannot be
+asked about and layouts that cannot be seen without it: a model served by a local
+backend has no subscription and no balance to draw down, and the second quota
+window of an account that has only used one takes a week of real use to produce. It
+takes a report, not a conclusion — `5h=83,7d=21` are percentages left, `$balance=
+12.50` is a wallet — and feeds it through the same normalisation and the same clamps
+as a provider's own, so what it shows you is the real layout with invented numbers.
+What it does not test is the query itself: the service on the event bus is bypassed
+entirely, and the log says so once per distinct spec, because a bar that looks
+ordinary and is not is the one failure mode this feature cannot afford.
 
 Settings that persist across sessions (`state.ts`): the paired address, the
 approvals policy, on/off, and the token counter — which resets at local

@@ -312,7 +312,17 @@ level and counters down the right, and under the counters the model's two
 throughputs (`prefill` and `decode`, tokens/second, timed by the bridge
 against its own clock because providers report counts and no time) — and the
 135px StampS3 stacks the same rows, dropping the two rates when the panel runs
-out of height rather than drawing them off the bottom. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
+out of height rather than drawing them off the bottom.
+
+Under the gauges sit the rows this account has left to spend, when a bridge reports
+them: one per quota window the provider has, each labelled with the window it is
+(`5h`, `7d`, and `7d*` for a window scoped to one model family rather than the whole
+plan), green and draining as they are used, and blinking below a threshold that
+travels with the data. A prepaid key is drawn as money instead — what is left, and
+what has gone — because that is the shape its provider reports and the only shape
+that would be true. Nothing is drawn when nothing is reported, which is the ordinary
+state of a session with no usage service, and is deliberately not the same appearance
+as an exhausted account. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
 two boards read alike.
 
 ## Status LED

@@ -171,6 +171,13 @@ export interface BridgeEvents {
    * reads "n/a" instead of an empty gauge.
    */
   contextUsage?: () => number | null | undefined;
+  /**
+   * Pull for the provider allowance or balance row. Unlike the gauge above, the
+   * device does not show "n/a" when this is absent: no usage means no row, since
+   * what it describes belongs to a session that may have no usage service at all.
+   * Return undefined for "nothing to show".
+   */
+  usage?: () => UsageInfo | undefined;
 }
 
 interface ToolRow {
@@ -562,6 +569,25 @@ export class BuddyBridge {
     this.markDirty();
   }
 
+  /**
+   * The usage row, if there is one. A snapshot must not fail because a report was
+   * shaped oddly on the way here, so anything thrown is treated as "no row".
+   */
+  private readUsage(): UsageInfo | undefined {
+    const provider = this.events.usage;
+    if (!provider) return undefined;
+    try {
+      return provider();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A usage report arrived or expired; the row has to travel again. */
+  noteUsage(): void {
+    this.markDirty();
+  }
+
   private applyPersisted(explicit: ReadonlySet<string> = new Set()): void {
     let persisted: PersistedState;
     try {
@@ -615,6 +641,10 @@ export class BuddyBridge {
       prefill: this.meanRate(this.prefillSamples),
       decode: this.meanRate(this.decodeSamples),
       phase: this.responsePhase(),
+      // The usage row is absent rather than zeroed when this session has no usage
+      // service, which is the ordinary case and not a failure: the device draws no
+      // row, and cannot mistake "we never asked" for "nothing spent".
+      usage: this.readUsage(),
       prompt,
     });
   }

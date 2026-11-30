@@ -81,6 +81,14 @@ keepalive every 10 seconds:
   "ctx": 63,
   "prefill": 812,
   "decode": 47,
+  "usage": {
+    "meters": [
+      { "tag": "7d*", "pct": 9 },
+      { "tag": "7d",  "pct": 38 },
+      { "tag": "5h",  "pct": 85 }
+    ],
+    "low": 5
+  },
   "prompt": {
     "id": "req_abc123",
     "tool": "Bash",
@@ -102,6 +110,7 @@ keepalive every 10 seconds:
 | `ctx`          | Optional. Context window in use, 0-100. Omitted when unknown — see below          |
 | `prefill`      | Optional. Prompt tokens/second, measured by the bridge                            |
 | `decode`       | Optional. Output tokens/second, measured by the bridge                            |
+| `usage`        | Optional. Provider allowance and balance, one meter per counter — see below       |
 | `prompt`       | Only present when a permission decision is needed. The `id` is what you echo back |
 
 A few useful derived signals: `running > 0` means at least one session is
@@ -113,6 +122,30 @@ midnight if you want a daily counter.
 draws as its "ctx" gauge. Send nothing when the number is not known (before
 the first model response, or right after a compaction) rather than sending 0:
 absent renders as "n/a", while a 0 reads as a window nobody has used.
+
+`usage` is what the account behind the session has left. It is a list because one
+account rarely has one counter: a Claude subscription has a five-hour window, a
+seven-day window, and a second seven-day window scoped to one model family, and a
+single gauge for those would have to average things that reset on different clocks.
+Each meter is drawn as its own row under the tag it carries, so the bridge chooses
+short labels ("5h", "7d", "7d*") and the device never has to name a window it was
+never told about. Meters arrive tightest first, which is what lets a panel with room
+for one show the one that matters.
+
+A meter is either a percentage of what is *left* against a ceiling — drawn as cells
+that drain, the opposite direction to `ctx`, which fills — or money, in integer minor
+units, where `left` and `used` may appear on their own because an API key with no
+spending cap genuinely has a spend and no balance. Send only what the provider
+actually reported: an absent figure stays absent on the panel rather than being drawn
+as zero, and a meter with neither a percentage nor money is dropped. Omit `usage`
+entirely, or send no usable meters, and the pet draws no rows at all — which is how
+"this session has nothing to report" travels, as distinct from "the account is
+empty".
+
+`usage.low` is the percentage below which a bar blinks to be noticed from across a
+room. It is sent with the data rather than configured on the pet because it is a
+judgement about the account, and the person making it is at the keyboard. Absent
+means 5.
 
 `prompt.tag` names the session that is asking, for the case where several agent
 windows share one pet and the person at the buttons needs to know whose `rm` they

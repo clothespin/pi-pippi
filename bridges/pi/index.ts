@@ -45,6 +45,12 @@ import { BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
 import { MAX_PROMPT_TAG_BYTES, sanitizeTag, truncateBytes } from "./protocol.ts";
 import { FileStateStore, guessOwner, guessSessionTag } from "./state.ts";
 import { NullTransport, WorkerTransport, type BridgeTransport } from "./transport.ts";
+import { UsageService, usageReportSpec } from "./usage.ts";
+
+// The stand-in is announced once per distinct spec, not once per poll: the polls
+// are on a timer and the log is read by a person.
+let warnedSpec: string | undefined;
+let warnedBad: string | undefined;
 
 const STATUS_KEY = "buddy";
 
@@ -99,6 +105,63 @@ export default function activate(pi: ExtensionAPI): void {
     // reports a null percent before the first response and again right after a
     // compaction; the bridge omits the field there and the device shows "n/a".
     contextUsage: () => lastCtx?.getContextUsage?.()?.percent ?? null,
+    // The pet's "usage" row: what this account has left, from whichever extension
+    // answers the usage protocol on pi's event bus. Undefined means no such service
+    // in this session, and the device draws no row at all.
+    usage: () => usage.current,
+  });
+
+  /**
+   * Provider allowance and balance for the pet's usage row. The data belongs to
+   * another extension: this speaks the `usage:query:v1` protocol over pi's event bus
+   * and imports nothing from whoever answers, so a session without a usage service
+   * behaves exactly as it did before the row existed — which is to say, the row is
+   * not drawn.
+   *
+   * Created with the extension; it does no work until a session starts it, asks
+   * nothing while no buddy is connected, and stops asking when the provider says it
+   * has nothing for the model in use.
+   */
+  const usage = new UsageService(pi.events, {    // Five minutes. Every poll is a refresh — a cache-only read is documented to
+    // miss for every provider today — so this cadence is the rate at which we ask a
+    // provider about someone's account, and it is set to match the freshness the
+    // usage extension itself keeps on screen. Quota windows are measured in hours.
+    intervalMs: envInt(process.env.PI_BUDDY_USAGE_INTERVAL, 300) * 1000,
+    context: () => lastCtx,
+    // A request against the user's quota, on a timer, for a pet that is switched off
+    // or unpaired is traffic for nobody.
+    wanted: () => bridge.connected,
+    // Below this percentage of an allowance a bar blinks red on the panel. Unset
+    // means the device's own default (5%), so the ordinary configuration sends
+    // nothing; 0 means never blink.
+    usageLow: () => {
+      const raw = process.env.PI_BUDDY_USAGE_LOW;
+      if (raw === undefined || raw.trim() === "") return undefined;
+      const value = Number(raw);
+      return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : undefined;
+    },
+    onChange: () => bridge.noteUsage(),
+    // A report from the command line instead of a provider. Both situations it
+    // exists for are ones the panel cannot otherwise be seen working in: a model
+    // served by a local backend has no subscription and no balance to draw down, and
+    // the second quota window of an account that has only used one takes a week of
+    // real use to produce. It answers its own question, so it exercises the layout
+    // and the clamps and nothing of the query itself -- see `usageReportSpec`.
+    report: () => {
+      const raw = process.env.PI_BUDDY_USAGE_SPEC?.trim();
+      if (!raw) return undefined;
+      const report = usageReportSpec(raw);
+      if (report && warnedSpec !== raw) {
+        warnedSpec = raw;
+        bridgeLog("info", `usage rows are not from a provider: PI_BUDDY_USAGE_SPEC=${raw}`);
+      } else if (!report && warnedBad !== raw) {
+        warnedBad = raw;
+        bridgeLog("error", `PI_BUDDY_USAGE_SPEC="${raw}" does not parse; the usage row stays off`);
+        return undefined;
+      }
+      return report;
+    },
+    log: (message) => bridgeLog("info", message),
   });
 
   const disabled = envFlag(process.env.PI_BUDDY_DISABLE);
@@ -137,6 +200,9 @@ export default function activate(pi: ExtensionAPI): void {
       lastError = error instanceof Error ? error.message : String(error);
     }
     bridge.noteSession(String((event as { reason?: string }).reason ?? "startup"));
+    // The usage row's clock starts here, not at load: the queries are about the
+    // session's provider and credential, and neither is meaningful before one exists.
+    usage.start();
     renderStatus(ctx);
   });
 
@@ -146,7 +212,16 @@ export default function activate(pi: ExtensionAPI): void {
     } catch {
       /* TUI already gone */
     }
+    // Before the bridge goes away, so a report in flight is abandoned rather than
+    // delivered to a device that is no longer ours to paint.
+    await usage.stop();
     await bridge.stop();
+  });
+
+  // A provider that said "no report for this model" stays asleep until the model
+  // changes, which is the one thing that can make the answer different.
+  pi.on("model_select", async () => {
+    usage.modelChanged();
   });
 
   // --------------------------------------------------------------- live state
@@ -209,8 +284,7 @@ export default function activate(pi: ExtensionAPI): void {
     const message = event.message as unknown as
       | { role?: string; usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }; content?: ContentBlockLike[] }
       | undefined;
-    if (message?.role !== "assistant") return;
-    // Close the timing before the token counters so the speed rows and the
+    if (message?.role !== "assistant") return;    // Close the timing before the token counters so the speed rows and the
     // token rows reach the device from the same snapshot.
     bridge.noteResponseSpeed(message.usage ?? {});
     const output = message.usage?.output;

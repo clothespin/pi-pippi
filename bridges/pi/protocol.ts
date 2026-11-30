@@ -84,10 +84,85 @@ export interface Snapshot {
    * the light breathing over a machine that has stopped working.
    */
   phase?: Phase;
+  /**
+   * Provider allowance or balance, from the usage protocol on pi's event bus.
+   * Omitted when there is no such service in this session, which is the normal
+   * state of things and not an error: no service, no row.
+   */
+  usage?: UsageInfo;
   prompt?: Prompt;
 }
 
 export type Phase = "prefill" | "decode";
+
+/**
+ * What the other half of the desk costs, as the pet's usage rows.
+ *
+ * A list, because one account rarely has one counter: a Claude subscription has a
+ * five-hour window, a seven-day window, and a second seven-day window scoped to one
+ * model family, and a meter that quietly reduced those to a single percentage would
+ * be reporting something the provider never said. Each meter carries the tag it is
+ * drawn under, so a row reading `7d 41%` means that window and not the average of
+ * everything the account happens to track.
+ *
+ * Two kinds of meter, because buying model time is done in two currencies of idea:
+ *
+ *   pct    a ceiling with a window: cells that are full straight after a reset and
+ *          drain as it is spent. `pct` is what is *left*, which is the opposite of
+ *          the "ctx" gauge above it.
+ *   money  what is still there and what has gone, in minor units. Either half may
+ *          be absent on its own, because an API key with no spending cap genuinely
+ *          has a spend and no balance.
+ *
+ * Absent altogether is how "this session has no usage service" travels, and the
+ * device draws no rows for it — the rows are not there to be wrong about.
+ */
+export interface UsageMeter {
+  /** Drawn beside the bar, so a short tag is the whole label: "5h", "7d", "7d*". */
+  tag: string;
+  pct?: number;
+  left?: number;
+  used?: number;
+  cur?: string;
+}
+
+export interface UsageInfo {
+  /**
+   * Tightest first: the meter most likely to be the reason the next request fails
+   * belongs at the top, and a panel with room for two shows the two that matter.
+   */
+  meters: UsageMeter[];
+  /**
+   * Below this percentage a bar is not merely low but alarming, and the device
+   * blinks it. Carried with the data rather than kept on the pet, because it is a
+   * judgement about the account ("I am nervous at 5% of my weekly window") and the
+   * settings screen is a dozen keypresses away from the desk where that is obvious.
+   * Absent means the default.
+   */
+  low?: number;
+}
+
+/** What counts as alarming when nobody has said. */
+export const USAGE_LOW_DEFAULT = 5;
+
+/**
+ * Meters per report on the wire. Three is what the widest panel has room for and
+ * every provider seen so far stays under; the clamp exists so that a provider
+ * inventing a fourth window cannot decide the height of the stats screen by itself.
+ */
+export const MAX_USAGE_METERS = 3;
+
+/** Tag length in bytes, because it is drawn in a fixed field next to the bar. */
+export const MAX_USAGE_TAG_BYTES = 6;
+
+/**
+ * Money on the wire is integer minor units. The ceiling is $999,999.99 because
+ * the device holds it in a uint32, and an account that large is a conversation
+ * to have with the provider's account manager rather than a number to draw on a
+ * 240px panel; a bigger reading would be a provider reporting something the tool
+ * has not thought about.
+ */
+export const MAX_MONEY_MINOR = 99_999_999;
 
 export interface Prompt {
   id: string;
@@ -221,6 +296,11 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
   if (snapshot.phase === "prefill" || snapshot.phase === "decode") {
     clamped.phase = snapshot.phase;
   }
+  const usage = snapshot.usage ? clampUsage(snapshot.usage) : undefined;
+  // An empty list and no usage at all are the same message, and it is "no rows":
+  // sending `{"meters":[]}` would have the firmware clear a row it was already not
+  // showing, at the cost of a field on every snapshot forever after.
+  if (usage) clamped.usage = usage;
   if (snapshot.prompt) {
     clamped.prompt = {
       id: truncateBytes(snapshot.prompt.id, MAX_PROMPT_ID_BYTES),
@@ -233,6 +313,71 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
     if (tag) clamped.prompt.tag = tag;
   }
   return clamped;
+}
+
+/**
+ * A tag that fits the field it is drawn in, in the alphabet that field can render.
+ *
+ * Not truncateBytes: that ends a shortened string with an ellipsis, and the tag is
+ * drawn in six pixels of the panel's ASCII glyph set, where the ellipsis is a
+ * different character than the one the sender had in mind. A tag should arrive
+ * already short (normalisation derives them from window lengths); this is the
+ * backstop for a provider that sends something else, and it must not make the string
+ * harder to read on its way past.
+ */
+function clampTag(tag: string): string {
+  const flat = oneLine(tag).replace(/[^ -~]/g, "");
+  return flat.slice(0, MAX_USAGE_TAG_BYTES);
+}
+
+/**
+ * The usage row's fields, validated on the way out rather than trusted on the way
+ * in: the numbers come from a provider's HTTP response, reached through another
+ * extension, and the firmware has a uint32 and a fixed-width row waiting at the
+ * other end. A reading that cannot be drawn honestly is dropped, since a wrong
+ * "5% left" is worse than no bar at all.
+ */
+function clampUsage(usage: UsageInfo): UsageInfo | undefined {
+  const meters: UsageMeter[] = [];
+  for (const meter of usage.meters ?? []) {
+    // Built key by key so an unknown figure stays absent rather than arriving as an
+    // explicit null the firmware would have to distinguish from zero.
+    const out: UsageMeter = { tag: clampTag(meter.tag) };
+    if (meter.pct !== undefined && Number.isFinite(meter.pct)) {
+      // Round and clamp: the bar has ten cells, and a provider that over-reports
+      // must not push the firmware past full.
+      out.pct = Math.max(0, Math.min(100, Math.round(meter.pct)));
+    }
+    const money = (value: number | undefined): number | undefined =>
+      value === undefined || !Number.isFinite(value) || value < 0
+        ? undefined
+        : Math.min(MAX_MONEY_MINOR, Math.round(value));
+    const left = money(meter.left);
+    const used = money(meter.used);
+    if (left !== undefined) out.left = left;
+    if (used !== undefined) out.used = used;
+    // A currency that is not three uppercase letters would be drawn as garbage next
+    // to a number, and a number with a garbage currency is a wrong number.
+    if (meter.cur && /^[A-Z]{3}$/.test(meter.cur)) out.cur = meter.cur;
+    // A meter with nothing to draw is not a row, and neither is one with nothing to
+    // call itself: several windows arriving as identical unlabelled bars is worse
+    // than the panel not showing usage at all, because it invites reading one as
+    // another. A provider that reports a window we cannot name reports a window we
+    // do not draw.
+    if (out.tag.length === 0) continue;
+    if (out.pct === undefined && left === undefined && used === undefined) continue;
+    meters.push(out);
+    if (meters.length >= MAX_USAGE_METERS) break;
+  }
+  if (meters.length === 0) return undefined;
+  // Only a deliberate threshold travels: a report whose low is the default is the
+  // same message as a report that says nothing, and the smaller wire is the one
+  // where a field's absence never means two things.
+  const low =
+    usage.low === undefined || !Number.isFinite(usage.low)
+      ? undefined
+      : Math.max(0, Math.min(100, Math.round(usage.low)));
+  return low === undefined || low === USAGE_LOW_DEFAULT ? { meters } : { meters, low };
 }
 
 /**
