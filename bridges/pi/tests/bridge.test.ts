@@ -494,6 +494,30 @@ test("stopping says goodbye with total:0", async () => {
   assert.equal(lines[0].msg, "idle");
 });
 
+test("the ctx gauge reads through the contextUsage provider", () => {
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore(), {
+    contextUsage: () => 42.6,
+  });
+  assert.equal(bridge.buildSnapshot().ctx, 43);
+});
+
+test("ctx is left off when the window is unknown, not zeroed", () => {
+  const providers: Array<() => number | null | undefined> = [
+    () => null,
+    () => undefined,
+    () => Number.NaN,
+    () => {
+      throw new Error("pi had no model");
+    },
+  ];
+  for (const contextUsage of providers) {
+    const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore(), { contextUsage });
+    assert.equal("ctx" in bridge.buildSnapshot(), false, "an unknown window must not draw a gauge");
+  }
+  // With no provider at all (an older caller), the field is absent as well.
+  assert.equal("ctx" in new BuddyBridge(new FakeTransport(), new MemoryStateStore()).buildSnapshot(), false);
+});
+
 test("explicit config wins over persisted state; persisted fills the rest", async () => {
   const store = new MemoryStateStore({ approvals: "off", device: "SA:VED", enabled: true });
   const transport = new FakeTransport();

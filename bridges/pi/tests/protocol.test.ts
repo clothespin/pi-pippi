@@ -83,6 +83,16 @@ test("negative counters are clamped (device reads unsigned)", () => {
   );
 });
 
+test("ctx is rounded, clamped, and omitted when unknown", () => {
+  assert.equal(clampSnapshot({ ...base, ctx: 63.6 }).ctx, 64);
+  assert.equal(clampSnapshot({ ...base, ctx: 140 }).ctx, 100);
+  assert.equal(clampSnapshot({ ...base, ctx: -8 }).ctx, 0);
+  // Unknown is not zero: with no field the device draws "n/a", and a snapshot
+  // that claimed 0% would read as a window nobody has used.
+  assert.equal("ctx" in clampSnapshot({ ...base, ctx: undefined }), false);
+  assert.equal("ctx" in clampSnapshot({ ...base, ctx: NaN }), false);
+});
+
 test("a worst-case snapshot still fits one BLE notification", () => {
   // Firmware parses with StaticJsonDocument<1024>; an oversized line is dropped
   // silently on the device, so this bound is the contract.

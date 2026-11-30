@@ -78,6 +78,7 @@ keepalive every 10 seconds:
   "entries": ["10:42 git push", "10:41 yarn test", "10:39 reading file..."],
   "tokens": 184502,
   "tokens_today": 31200,
+  "ctx": 63,
   "prompt": {
     "id": "req_abc123",
     "tool": "Bash",
@@ -95,12 +96,18 @@ keepalive every 10 seconds:
 | `entries`      | Recent transcript lines, newest first (capped to a few)                           |
 | `tokens`       | Cumulative output tokens since the bridge started                                 |
 | `tokens_today` | Output tokens since local midnight (persisted, survives restart)                  |
+| `ctx`          | Optional. Context window in use, 0-100. Omitted when unknown — see below          |
 | `prompt`       | Only present when a permission decision is needed. The `id` is what you echo back |
 
 A few useful derived signals: `running > 0` means at least one session is
 actively generating, `waiting > 0` means a permission prompt is blocking,
 and `total == 0` means nothing is open. `tokens_today` resets at local
 midnight if you want a daily counter.
+
+`ctx` is the share of the context window a session has spent, which the pet
+draws as its "ctx" gauge. Send nothing when the number is not known (before
+the first model response, or right after a compaction) rather than sending 0:
+absent renders as "n/a", while a 0 reads as a window nobody has used.
 
 If you don't receive a snapshot for ~30 seconds, treat the connection as
 dead.

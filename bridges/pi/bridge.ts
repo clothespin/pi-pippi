@@ -128,6 +128,14 @@ export interface BridgeEvents {
   onLog?: (level: "info" | "warn" | "error", message: string) => void;
   onStatus?: (status: DeviceStatus) => void;
   onState?: (state: TransportState) => void;
+  /**
+   * Pull for context-window pressure, 0-100 percent, shown on the device as
+   * the "ctx" gauge. Return null when it cannot be known — pi has no window
+   * size before the first model response, and reports usage as unknown right
+   * after a compaction — and the field is left off the snapshot so the pet
+   * reads "n/a" instead of an empty gauge.
+   */
+  contextUsage?: () => number | null | undefined;
 }
 
 interface ToolRow {
@@ -408,8 +416,28 @@ export class BuddyBridge {
       entries: this.entries,
       tokens: this.tokensTotal,
       tokens_today: this.tokensToday,
+      ctx: this.readContextUsage(),
       prompt,
     });
+  }
+
+  /**
+   * Context-window pressure for the gauge. A gauge is never worth breaking a
+   * snapshot over: a caller without a provider, a null/NaN reading, or one
+   * that throws all mean the same thing — send no `ctx` and let the device
+   * show "n/a".
+   */
+  private readContextUsage(): number | undefined {
+    const provider = this.events.contextUsage;
+    if (!provider) return undefined;
+    try {
+      const percent = provider();
+      return percent === null || percent === undefined || !Number.isFinite(percent)
+        ? undefined
+        : percent;
+    } catch {
+      return undefined;
+    }
   }
 
   private summaryLine(): string {

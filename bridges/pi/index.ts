@@ -93,6 +93,10 @@ export default function activate(pi: ExtensionAPI): void {
       if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`buddy: ${message}`, "warning");
     },
     onStatus: () => renderStatus(lastCtx),
+    // The pet's "ctx" gauge: how full this session's context window is. pi
+    // reports a null percent before the first response and again right after a
+    // compaction; the bridge omits the field there and the device shows "n/a".
+    contextUsage: () => lastCtx?.getContextUsage?.()?.percent ?? null,
   });
 
   const disabled = envFlag(process.env.PI_BUDDY_DISABLE);

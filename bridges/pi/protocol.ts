@@ -48,6 +48,14 @@ export interface Snapshot {
   entries: string[];
   tokens: number;
   tokens_today: number;
+  /**
+   * Context window in use, 0-100 percent, rendered as the pet's "ctx" gauge.
+   * Omitted when pi cannot say: before a model is picked there is no window
+   * size to divide by, and usage reads unknown straight after a compaction.
+   * Absent is not the same as 0 — the firmware shows "n/a" rather than an
+   * empty bar, so a fresh session and an unreported one stay distinguishable.
+   */
+  ctx?: number;
   prompt?: Prompt;
 }
 
@@ -125,6 +133,11 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
     tokens_today: Math.max(0, Math.trunc(snapshot.tokens_today)),
   };
   if (snapshot.completed !== undefined) clamped.completed = snapshot.completed;
+  // Round and clamp: the gauge has ten cells and no use for a fraction, and a
+  // provider that over-reports must not push the firmware past full.
+  if (snapshot.ctx !== undefined && Number.isFinite(snapshot.ctx)) {
+    clamped.ctx = Math.max(0, Math.min(100, Math.round(snapshot.ctx)));
+  }
   if (snapshot.prompt) {
     clamped.prompt = {
       id: truncateBytes(snapshot.prompt.id, MAX_PROMPT_ID_BYTES),
