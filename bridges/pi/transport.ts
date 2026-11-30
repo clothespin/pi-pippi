@@ -60,6 +60,16 @@ export interface BridgeTransport {
   state: TransportState;
   start(): Promise<void>;
   connect(target?: string): Promise<void>;
+  /**
+   * Take the link over from whoever else holds it, then connect.
+   *
+   * A BlueZ connection belongs to the adapter, not to the process that opened
+   * it, so a buddy attached to another pi window is not merely busy: it is
+   * unadvertising and therefore undiscoverable, and no amount of retrying from
+   * here will reach it. The holder has to be told to let go, and it will not do
+   * so on its own, because the bridge only ever connects on human input.
+   */
+  claim(target?: string): Promise<void>;
   scan(timeoutMs?: number): Promise<ScanResult[]>;
   /** Send one already-serialised protocol line (no trailing newline). */
   write(line: string): void;
@@ -114,6 +124,8 @@ export class NullTransport extends ListenerBase implements BridgeTransport {
 
   async start(): Promise<void> {}
   async connect(): Promise<void> {}
+
+  async claim(): Promise<void> {}
   async scan(): Promise<ScanResult[]> {
     return [];
   }
@@ -320,10 +332,22 @@ export class WorkerTransport extends ListenerBase implements BridgeTransport {
   private scanResolve?: (results: ScanResult[]) => void;
 
   async connect(target?: string): Promise<void> {
+    await this.link(target, "connect");
+  }
+
+  async claim(target?: string): Promise<void> {
+    await this.link(target, "claim");
+  }
+
+  /**
+   * @param op "connect" waits for a link to the device; "claim" additionally
+   *   releases a link any other process holds first. Both wait for the worker to
+   *   report the link, since returning early would leave callers seeing
+   *   `connected: false` after a successful `await`.
+   */
+  private async link(target: string | undefined, op: "connect" | "claim"): Promise<void> {
     await this.start();
     if (this.state.connected) return;
-    // The worker answers asynchronously: returning here would let callers see
-    // `connected: false` right after a successful `await connect()`.
     await new Promise<void>((resolve, reject) => {
       const waiter: ConnectWaiter = {
         resolve: () => {
@@ -343,7 +367,7 @@ export class WorkerTransport extends ListenerBase implements BridgeTransport {
       }, this.connectTimeoutMs);
       timer.unref?.();
       this.connectWaiters.add(waiter);
-      this.send({ op: "connect", target: target ?? null });
+      this.send({ op, target: target ?? null });
     });
   }
 

@@ -104,6 +104,17 @@ export default function activate(pi: ExtensionAPI): void {
 
   // ------------------------------------------------------------------ startup
 
+  // A buddy follows the human. Typed input in this window claims the device from
+  // whichever other pi session holds it; see BuddyBridge.noteUserInput.
+  pi.on("input", async (event) => {
+    // "rpc" and "extension" sources are not a human at a keyboard: another
+    // process scripting pi, or our own sendUserMessage, must not be able to move
+    // the pet out from under the window someone is typing in.
+    if (event.source !== "interactive") return undefined;
+    bridge.noteUserInput();
+    return undefined;
+  });
+
   pi.on("session_start", async (event, ctx) => {
     lastCtx = ctx;
     if (disabled) {
@@ -217,7 +228,13 @@ export default function activate(pi: ExtensionAPI): void {
 
   pi.on("tool_call", async (event, ctx) => {
     lastCtx = ctx;
-    if (disabled || !bridge.isEnabled || !bridge.connected || bridge.config.approvals === "off") {
+    // Deliberately not gated on `bridge.connected`: an unattached session is the
+    // interesting case, not the skip case. Whether the question can be asked at
+    // all is decided by requestApproval, which takes the buddy over from whichever
+    // session holds it and falls back to this terminal. Skipping here because the
+    // pet happens to be showing another window would make "unattached" mean "no
+    // approvals" -- which is how a background session used to run `rm -rf` free.
+    if (disabled || !bridge.isEnabled || bridge.config.approvals === "off") {
       return undefined;
     }
 
@@ -265,8 +282,29 @@ export default function activate(pi: ExtensionAPI): void {
         reason: `No approval within ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s (risk: ${decision.risk ?? "policy"}). Re-run the request, or use /buddy approvals off.`,
       };
     }
-    // "unavailable": link vanished (or the call was aborted). Don't strand pi.
-    notify(ctx, "Buddy unavailable during approval; letting pi continue.", "warning");
+    // "unavailable" means the human was never asked: this session does not hold
+    // the buddy (another window claimed it, or the pet is asleep) and no device
+    // answer arrived. Allowing the call would make "the pet is showing a different
+    // session" indistinguishable from "approvals are off", so fall back to the
+    // terminal, which is the one approval surface still ours.
+    if (localPrompt) {
+      let answered: boolean | null = null;
+      // ctx.signal is absent outside the interactive host; the dialog still needs
+      // one, and an already-abandoned tool call must not open one.
+      const signal = ctx.signal ?? new AbortController().signal;
+      try {
+        answered = await localPrompt(signal);
+      } catch {
+        answered = null;
+      }
+      if (answered === true) return undefined;
+      if (answered === false) {
+        return { block: true, reason: `Denied in the terminal (risk: ${decision.risk ?? decision.tool}).` };
+      }
+      // null: dismissed without a decision. Neither surface may invent one, and a
+      // headless-ish dismissal must not deadlock pi either.
+    }
+    notify(ctx, "No buddy on this session and no answer in the terminal; letting pi continue.", "warning");
     return undefined;
   });
 
@@ -296,6 +334,10 @@ export default function activate(pi: ExtensionAPI): void {
     handler: async (args: string, ctx: ExtensionContext) => {
       lastCtx = ctx;
       const [sub = "status", ...rest] = args.trim().split(/\s+/);
+      // Typing a /buddy command is the human choosing this window, and extension
+      // commands never reach the `input` event, so the claim has to happen here --
+      // except for the commands whose whole point is letting go of the buddy.
+      if (sub !== "off" && sub !== "forget") bridge.noteUserInput();
       switch (sub) {
         case "status": {
           await showStatus(ctx);
@@ -417,6 +459,9 @@ export default function activate(pi: ExtensionAPI): void {
     if (!bridge.isEnabled) return setStatus(ctx, "buddy off");
     const state = bridge.state;
     if (!state.connected) {
+      // Two different silences: never attached here (Enter will attach) versus
+      // attached and lost it (the buddy is asleep, or another window has it).
+      if (!bridge.hasAttachedOnce) return setStatus(ctx, "○ buddy: standby (Enter to attach)");
       return setStatus(ctx, `○ buddy: disconnected${state.error ? ` — ${state.error}` : ""}`);
     }
     const status = bridge.status;

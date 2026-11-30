@@ -15,12 +15,20 @@ class FakeTransport implements BridgeTransport {
   readonly kind = "fake";
   state: TransportState = { connected: false };
   sent: string[] = [];
+  connects = 0;
+  claims = 0;
 
   private listeners = new Set<(event: TransportEvent) => void>();
 
   async start(): Promise<void> {}
 
   async connect(): Promise<void> {
+    this.connects++;
+    this.setState({ connected: true, name: "Fake-Buddy", address: "FA:KE" });
+  }
+
+  async claim(): Promise<void> {
+    this.claims++;
     this.setState({ connected: true, name: "Fake-Buddy", address: "FA:KE" });
   }
 
@@ -88,16 +96,22 @@ function makeBridge(overrides: Partial<BridgeConfig> = {}) {
     bridge,
     transport,
     store,
-    start: () =>
-      bridge.start({
+    start: async () => {
+      await bridge.start({
         owner: "Test",
+        device: "FA:KE",
         minSnapshotGapMs: 0, // synchronous snapshots: no timing flake
         keepaliveMs: 60_000,
         statusPollMs: 60_000,
         approvals: "all",
         approvalTimeoutMs: 5_000,
         ...overrides,
-      }),
+      });
+      // A session no longer attaches by starting (see session_hop.test.ts), so
+      // the harness supplies the human press that these tests are not about.
+      bridge.noteUserInput();
+      await tick();
+    },
   };
 }
 

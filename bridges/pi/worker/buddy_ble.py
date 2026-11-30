@@ -7,6 +7,7 @@ newline-delimited JSON control protocol on stdin/stdout and the Buddy wire
 protocol (see ../../REFERENCE.md) on Nordic UART Service characteristics.
 
   bridge -> worker : {"op":"connect","target":"AA:BB:CC:DD:EE:FF"}
+                     {"op":"claim","target":"AA:BB:CC:DD:EE:FF"}
                      {"op":"scan","timeout":8}
                      {"op":"write","line":{...}}
                      {"op":"ping"}
@@ -20,6 +21,8 @@ protocol (see ../../REFERENCE.md) on Nordic UART Service characteristics.
 
 Modes:
   --mode ble        real device via bleak (default)
+                     {"op":"claim"} first asks BlueZ to drop a connection that
+                     another process holds; see release_link().
   --mode simulate   in-process fake buddy: acks commands, answers snapshots.
                     Used by the bridge tests and for UI work without hardware.
   --mode null       connect reports success, everything is discarded
@@ -36,9 +39,15 @@ import asyncio
 import base64
 import json
 import os
+import re
+import signal
 import sys
 import time
 from typing import Any, Optional
+
+# BlueZ addresses are what `bluetoothctl disconnect` takes; anything else (a
+# device name) has to be resolved before it can be released.
+BLUEZ_ADDRESS = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
 NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  # bridge -> device (write)
@@ -171,6 +180,9 @@ class Worker:
         self.mode = mode
         self.args = args
         self.closing = False
+        # True between the call to discover() and its completion. If the process
+        # dies with this set, BlueZ is left pinning the adapter; see stop_discovery.
+        self.scanning = False
         self.client: Any = None
         self.connection_task: Optional[asyncio.Task[None]] = None
         self.rx_buffer = b""
@@ -182,7 +194,7 @@ class Worker:
 
     async def handle_command(self, record: dict[str, Any]) -> None:
         op = record.get("op")
-        if op == "connect":
+        if op in ("connect", "claim"):
             target = record.get("target") or self.args.target
             if not target and self.mode == "ble":
                 targets = await self.scan(4, quiet=True)
@@ -192,6 +204,8 @@ class Worker:
                 target = targets[0]["address"]
                 log("info", f"auto-selected {targets[0].get('name') or target}")
             self.target = target
+            if op == "claim" and self.mode == "ble" and not (self.client and self.client.is_connected):
+                await self.release_link(str(target))
             await self.start_connection(str(target) if target else None)
         elif op == "scan":
             await self.scan(float(record.get("timeout", self.args.scan_timeout)))
@@ -225,6 +239,14 @@ class Worker:
 
     # ------------------------------------------------------------ BLE client
 
+    @staticmethod
+    async def _discover(scanner: Any, timeout: float) -> Any:
+        """`discover()` across bleak versions: return_adv arrived along the way."""
+        try:
+            return await scanner.discover(timeout=timeout, return_adv=True)
+        except TypeError:
+            return await scanner.discover(timeout=timeout)
+
     async def scan(self, timeout: float, quiet: bool = False) -> list[dict[str, Any]]:
         if self.mode != "ble":
             results = [] if self.mode == "null" else [{"address": self.fake.address, "name": self.fake.name, "rssi": -50}]  # type: ignore[union-attr]
@@ -240,14 +262,33 @@ class Worker:
             return []
 
         found: list[dict[str, Any]] = []
+        # Cancellation (the process being shut up mid-scan) derives from
+        # BaseException, so it is deliberately not caught below: it leaves
+        # `scanning` set, and that is precisely the case where BlueZ has to be
+        # cleared on the way out. Every path that does return from here clears it.
+        self.scanning = True
         try:
-            raw = await BleakScanner.discover(timeout=timeout, return_adv=True)
-        except TypeError:
-            raw = await BleakScanner.discover(timeout=timeout)
+            raw = await self._discover(BleakScanner, timeout)
         except Exception as error:  # noqa: BLE001
-            emit({"event": "state", "connected": False, "error": f"scan failed: {error}"})
-            emit({"event": "scan_done", "count": 0})
-            return []
+            if "InProgress" not in str(error):
+                self.scanning = False
+                emit({"event": "state", "connected": False, "error": f"scan failed: {error}"})
+                emit({"event": "scan_done", "count": 0})
+                return []
+            # The adapter is still discovering from a scan that never finished --
+            # ours or another process's. Clear it and try once, rather than
+            # telling the user to restart bluetoothd.
+            log("warn", "adapter busy with an old discovery; clearing and retrying once")
+            await self.stop_discovery()
+            await asyncio.sleep(0.3)
+            try:
+                raw = await self._discover(BleakScanner, timeout)
+            except Exception as retry_error:  # noqa: BLE001
+                self.scanning = False
+                emit({"event": "state", "connected": False, "error": f"scan failed: {retry_error}"})
+                emit({"event": "scan_done", "count": 0})
+                return []
+        self.scanning = False
 
         for item in _iter_scan_results(raw):
             uuids = [str(u).lower() for u in item.get("service_uuids", [])]
@@ -269,6 +310,59 @@ class Worker:
                 "and on Linux make sure BlueZ is up and this process may access it",
             )
         return found
+
+    async def release_link(self, target: str) -> None:
+        """Ask BlueZ to drop a connection to `target`, whoever owns it.
+
+        A connection belongs to the adapter, not to the process that opened it,
+        and a connected peripheral stops advertising. So when another pi window
+        holds the buddy it is not busy, it is unreachable, and retrying here can
+        never win. bleak only closes its own connection, hence the helper.
+
+        Best-effort by design: when nobody holds the link the call simply fails,
+        which is the common case and not worth reporting as an error. Only a
+        human pressing Enter in a pi window ends up here, so a takeover is
+        always something the operator asked for.
+        """
+        if not BLUEZ_ADDRESS.match(target):
+            # A name cannot be disconnected by address, and resolving it first
+            # would mean scanning, which is the thing we are trying to avoid.
+            return
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "bluetoothctl",
+                "--timeout",
+                "5",
+                "disconnect",
+                target,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=8)
+        except Exception as error:  # noqa: BLE001 - a missing bluetoothctl is not fatal
+            log("info", f"release_link({target}): {error}")
+
+    async def stop_discovery(self) -> None:
+        """Clear an adapter left in discovering state.
+
+        BlueZ keeps `Discovering: yes` after the client that started it dies, and
+        while it is set every later scan fails with org.bluez.Error.InProgress --
+        for every process on the machine, including this one. It is not cleared
+        by garbage collection, so any scan that ended abnormally has to clear it.
+        """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "bluetoothctl",
+                "--timeout",
+                "5",
+                "scan",
+                "off",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=8)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
 
     async def start_connection(self, target: Optional[str]) -> None:
         if self.connection_task and not self.connection_task.done():
@@ -549,7 +643,35 @@ async def amain(args: argparse.Namespace) -> None:
     if args.once:
         await worker.scan(args.scan_timeout)
         return
-    await stdin_loop(worker)
+    # Dying on SIGTERM was leaving the radio in whatever state the worker was in:
+    # a scan that never finished pins `Discovering: yes` on the adapter until
+    # bluetoothd is restarted, and a connection is dropped without a Disconnect.
+    # So the shutdown path is awaited, not assumed.
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass  # platforms without signal handling in asyncio: rely on EOF
+    runner = asyncio.create_task(stdin_loop(worker))
+    stopper = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait({runner, stopper}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopper.cancel()
+        if runner.done():
+            try:
+                await runner  # surface a real stdin_loop failure
+            except SystemExit:
+                pass  # the "close" op's normal way out
+        else:
+            runner.cancel()
+        await worker.teardown()
+        if worker.scanning:
+            # Only a scan that never completed leaves the adapter pinned, so the
+            # common shutdown spawns nothing.
+            await worker.stop_discovery()
 
 
 def bleak_available() -> bool:

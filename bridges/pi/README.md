@@ -65,10 +65,13 @@ pi -e ./bridges/pi
 /buddy on | off            disable the bridge without unloading it
 ```
 
-Nothing is sent until you connect. Once connected, the bridge pushes a
-snapshot on change, a keepalive every 10s, and polls `status` every 15s —
-the budgets `REFERENCE.md` asks for. The footer shows
-`● Pi-A3F2 · 81% · busy` while linked.
+Nothing is sent until this session attaches. A session does not attach by
+starting — it attaches when you type in it (see
+[Multiple pi sessions](#multiple-pi-sessions)), or on `/buddy connect` / `/buddy
+on`. Once attached, the bridge pushes a snapshot on change, a keepalive every
+10s, and polls `status` every 15s — the budgets `REFERENCE.md` asks for. The
+footer shows `● Pi-A3F2 · 81% · busy` while linked, and
+`○ buddy: standby (Enter to attach)` while it is waiting for you.
 
 ### Approvals
 
@@ -114,9 +117,53 @@ interface (`/buddy` dialogs notwithstanding). No answer within 60s blocks the
 tool call with an explanation; set `PI_BUDDY_APPROVAL_TIMEOUT=0` to wait
 forever, or `PI_BUDDY_ON_TIMEOUT=allow` to fail open.
 
-If the link drops mid-approval the call is *not* silently allowed — the
-bridge reports that the buddy is unavailable and lets pi continue, which is
-the same posture as any other approval surface being unreachable.
+If this session cannot ask the human, the call is *not* silently allowed. A
+link that drops mid-approval, or a session that does not hold the buddy, falls
+back to pi's confirm dialog in that session's terminal, which is still ours.
+Only when there is no terminal to ask in either (headless `pi -p`, no `--mode`
+UI) does the call go through, with a warning, rather than deadlock pi.
+
+### Multiple pi sessions
+
+One buddy, many pi windows, no daemon and no lock file. **The pet belongs to
+whichever session the human typed in last.** Pressing Enter in a window claims
+it from whatever window had it; the previous session lets go and stops trying to
+get it back until you type there.
+
+That is the whole policy, and it holds up because there is one human: two claims
+cannot be in flight at once, so there is nothing to arbitrate. Concretely:
+
+* **Only typed input claims.** `pi.on("input")` with `source === "interactive"`.
+  Agent activity, tool events, timers, `pi -p`, and pi instances driven over RPC
+  or by other extensions never claim, so a busy background agent cannot win the
+  pet away from the window you are typing in — and a scripted pi cannot take it
+  at all.
+* **A claim takes the link over.** A BlueZ connection belongs to the adapter, not
+  the process, and a connected peripheral stops advertising, so a buddy held by
+  another window is not busy but unreachable. `claim` asks BlueZ to drop the old
+  link first (`worker/buddy_ble.py:release_link`). Exclusivity is physical, which
+  is why no lock is needed: at most one process can hold the ACL, so whoever
+  connected last is the owner.
+* **Nobody chases it.** Losing the link closes the transport instead of retrying.
+  A background session that reconnected on its own would make the device
+  unreachable for the session you are using, and pinned the adapter hard enough
+  that every scan on the machine failed with `org.bluez.Error.InProgress`. The
+  worker now also unwinds its own scan and connection on SIGTERM for the same
+  reason.
+* **An approval seizes the pet.** A tool call blocked on an answer is worth
+  interrupting another window for, so it claims too. If the claim fails, the
+  failure cools off for 15s — otherwise a background session working through a
+  list of gated commands would stall on every one and keep yanking the link.
+* **A running session can go dark, on purpose.** Once you type elsewhere, the
+  other session's animations stop arriving; its tool calls still work, and so do
+  its approvals (they seize). "Latest activity wins" was the alternative, and it
+  flaps constantly.
+
+Worth knowing: `/buddy scan` finds nothing while the buddy is attached, because a
+connected peripheral stops advertising — that is Bluetooth, not a bug. And the
+protocol carries no session identity, so an approval from a background session
+shows the tool and its hint but not which window is asking. Adding a session tag
+to `prompt` is the obvious follow-up.
 
 ## Configuration
 
@@ -146,8 +193,8 @@ was saved.
 
 ```bash
 cd bridges/pi
-node --test tests/                                   # 52 tests, no radio
-python3 -m unittest discover -s tests -p "test_*.py"  # 19 tests, worker framing
+node --test tests/                                   # 115 tests, no radio
+python3 -m unittest discover -s tests -p "test_*.py"  # 25 tests, worker framing
 node dev-run.mjs --smoke                             # end-to-end against the simulator
 ```
 

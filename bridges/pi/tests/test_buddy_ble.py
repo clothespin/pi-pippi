@@ -18,6 +18,7 @@ import io
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +226,80 @@ class WorkerSimulateTests(unittest.TestCase):
         with contextlib.redirect_stdout(buffer):
             asyncio.run(worker.handle_command({"op": "ping"}))
         self.assertEqual(json.loads(buffer.getvalue())["msg"], "pong")
+
+
+class ReleaseLinkTests(unittest.TestCase):
+    """`claim` has to take the buddy off another pi process.
+
+    A BlueZ connection belongs to the adapter, not to whoever opened it, so the
+    only way a second session can reach the device is to ask BlueZ to drop the
+    first link. That is a call out to bluetoothctl by address, and the failure
+    modes worth pinning are the ones that would be invisible at runtime: handing
+    it a device name, or treating a missing bluetoothctl as fatal.
+    """
+
+    @staticmethod
+    def _recorder(calls):
+        class Proc:
+            async def wait(self):
+                return 0
+
+        async def fake(*args, **kwargs):
+            calls.append(list(args))
+            return Proc()
+
+        return fake
+
+    @staticmethod
+    def _ble_worker():
+        return Worker("ble", buddy_ble.parse_args(["--mode", "ble"]))
+
+    def test_an_address_is_released_via_bluez(self) -> None:
+        calls: list[list[str]] = []
+        with mock.patch("asyncio.create_subprocess_exec", self._recorder(calls)):
+            asyncio.run(self._ble_worker().release_link("08:AA:F2:43:78:AE"))
+        self.assertEqual(calls[0][:4], ["bluetoothctl", "--timeout", "5", "disconnect"])
+        self.assertEqual(calls[0][4], "08:AA:F2:43:78:AE")
+
+    def test_a_device_name_is_never_passed_to_disconnect(self) -> None:
+        calls: list[list[str]] = []
+        with mock.patch("asyncio.create_subprocess_exec", self._recorder(calls)):
+            asyncio.run(self._ble_worker().release_link("Pi-99FE"))
+        self.assertEqual(calls, [])
+
+    def test_a_missing_bluetoothctl_does_not_kill_the_claim(self) -> None:
+        async def boom(*args, **kwargs):
+            raise FileNotFoundError("bluetoothctl")
+
+        with mock.patch("asyncio.create_subprocess_exec", boom):
+            asyncio.run(self._ble_worker().release_link("AA:BB:CC:DD:EE:FF"))
+
+    def test_stop_discovery_swallows_every_failure(self) -> None:
+        async def boom(*args, **kwargs):
+            raise RuntimeError("dbus exploded")
+
+        with mock.patch("asyncio.create_subprocess_exec", boom):
+            asyncio.run(self._ble_worker().stop_discovery())
+
+    def test_address_pattern(self) -> None:
+        self.assertTrue(buddy_ble.BLUEZ_ADDRESS.match("08:AA:F2:43:78:AE"))
+        self.assertTrue(buddy_ble.BLUEZ_ADDRESS.match("08:AA:F2:43:78:AE"))
+        self.assertIsNone(buddy_ble.BLUEZ_ADDRESS.match("Pi-99FE"))
+        self.assertIsNone(buddy_ble.BLUEZ_ADDRESS.match("08:AA:F2:43:78"))
+        # Anchored: a name that merely contains an address is not one.
+        self.assertIsNone(buddy_ble.BLUEZ_ADDRESS.match("host AA:BB:CC:DD:EE:FF"))
+
+    def test_claim_connects_like_connect(self) -> None:
+        """The op name is load-bearing: a typo would leave sessions never attaching."""
+        worker = Worker("simulate", buddy_ble.parse_args(["--mode", "simulate"]))
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            asyncio.run(worker.handle_command({"op": "claim", "target": "FAKE"}))
+            asyncio.run(worker.teardown())
+        events = [json.loads(line) for line in buffer.getvalue().splitlines() if line]
+        states = [event for event in events if event.get("event") == "state"]
+        self.assertTrue(states, f"claim emitted no state: {events}")
+        self.assertTrue(states[0]["connected"])
 
 
 class ScanNormalisationTests(unittest.TestCase):

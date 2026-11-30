@@ -85,6 +85,11 @@ export interface BridgeConfig {
   turnEvents: boolean;
   /** Minimum gap between two snapshots triggered by state changes. */
   minSnapshotGapMs: number;
+  /**
+   * How long a blocked tool call waits for this session to take the buddy over
+   * from another pi process before asking in the terminal instead.
+   */
+  claimBudgetMs: number;
 }
 
 export const DEFAULT_CONFIG: BridgeConfig = {
@@ -94,6 +99,7 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   statusPollMs: 15_000,
   turnEvents: false,
   minSnapshotGapMs: 400,
+  claimBudgetMs: 3_000,
 };
 
 export interface ApprovalRequest {
@@ -112,6 +118,27 @@ export interface ApprovalRequest {
    * already answered) so neither side invents a decision.
    */
   localPrompt?: (signal: AbortSignal) => Promise<boolean | null>;
+}
+
+/**
+ * How long to stop trying to take the buddy over after a failed attempt, for
+ * approval-driven claims only. A background session cannot reach the pet when it
+ * is asleep, and paying `claimBudgetMs` on every gated tool call -- while yanking
+ * the link from the window the human is in each time -- is worse than asking in
+ * the terminal. Enter and `/buddy connect` are human decisions and ignore this.
+ */
+const CLAIM_COOLDOWN_MS = 15_000;
+
+async function withBudget(work: Promise<void>, budgetMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    work.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, budgetMs);
+      timer.unref?.();
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 export interface DeviceStatus {
@@ -211,6 +238,9 @@ export class BuddyBridge {
 
   /** Edge detection on the transport's connected flag, so a one-shot burst runs once per link-up. */
   private linkUp = false;
+  private everLinkUp = false;
+  private claimFailedAt = 0;
+  private claimInFlight?: Promise<void>;
 
   constructor(transport: BridgeTransport, store: StateStore, events: BridgeEvents = {}) {
     this.transport = transport;
@@ -248,7 +278,13 @@ export class BuddyBridge {
       this.events.onLog?.("error", `transport failed to start: ${errorMessage(error)}`);
     });
     this.startTimers();
-    if (this.enabled) await this.connect();
+    // Deliberately not connecting. Several pi processes can be open at once and
+    // there is one buddy, so a session that attached merely by starting would
+    // steal the pet from the window the human is actually in. `connect` happens
+    // on human input (noteUserInput) or on an explicit command.
+    if (this.enabled && this.config.device && this.config.device !== "") {
+      this.events.onLog?.("info", "standby: press Enter in this session to attach the buddy");
+    }
   }
 
   /** Called from pi's session_shutdown. Idempotent. */
@@ -290,6 +326,15 @@ export class BuddyBridge {
     return this.transport.kind;
   }
 
+  /**
+   * False until this session has held the link. Distinguishes "another session or
+   * no attempt yet" from "we attached and then lost it", which are different
+   * things to show a human: one needs Enter, the other needs the buddy waking up.
+   */
+  get hasAttachedOnce(): boolean {
+    return this.everLinkUp;
+  }
+
   get connected(): boolean {
     return this.transport.state.connected;
   }
@@ -313,10 +358,40 @@ export class BuddyBridge {
     await this.connect();
   }
 
+  /**
+   * Connect, taking the link from another pi session if it holds one.
+   *
+   * Every caller is a human decision: Enter in this window (noteUserInput),
+   * `/buddy connect`, `/buddy on`, or a tool call that needs an answer from a
+   * background session. Nothing here retries on its own -- if it did, N open
+   * sessions would each reconnect the moment the pet dropped, which is worse than
+   * not connected because it makes the adapter unusable for all of them.
+   */
   async connect(): Promise<void> {
-    if (!this.enabled) return;
-    await this.transport.connect(this.config.device).catch((error) => {
+    if (!this.enabled || !this.sessionOpen) return;
+    if (!this.config.device || this.config.device === "") return;
+    await this.transport.claim(this.config.device).catch((error) => {
       this.events.onLog?.("error", `connect failed: ${errorMessage(error)}`);
+    });
+  }
+
+  /**
+   * Human input arrived in this pi window, so the buddy follows it here.
+   *
+   * This is the whole session-hopping policy: the pet belongs to whoever the
+   * human last typed at, and since there is one human, claims cannot race. It is
+   * called for typed input only -- never for agent activity, tool events or
+   * timers -- so a busy background session cannot win the device away from the
+   * session being driven. Idempotent while already attached, because it is called
+   * on every Enter.
+   */
+  noteUserInput(): void {
+    if (!this.enabled || this.connected) return;
+    if (this.claimInFlight) return;
+    const claim = this.connect();
+    this.claimInFlight = claim;
+    claim.finally(() => {
+      if (this.claimInFlight === claim) this.claimInFlight = undefined;
     });
   }
 
@@ -597,6 +672,8 @@ export class BuddyBridge {
       // duplicate time/owner/status/snapshot frames on the wire.
       if (this.linkUp) return;
       this.linkUp = true;
+      this.everLinkUp = true;
+      this.claimFailedAt = 0;
       // One-shot on connect: time sync then owner (REFERENCE.md).
       this.transport.write(encodeLine(timeSync()));
       if (this.config.owner) {
@@ -605,7 +682,15 @@ export class BuddyBridge {
       void this.pollStatus();
       this.sendSnapshot(true);
     } else {
+      const wasUp = this.linkUp;
       this.linkUp = false;
+      if (wasUp && this.enabled) {
+        // The pet is gone: another session's Enter took it, or it fell asleep.
+        // Let go of the radio instead of holding a reconnect loop open, since a
+        // background session that keeps retrying makes the device unreachable
+        // for the session the human is in. It comes back on the next Enter.
+        void this.transport.close().catch(() => undefined);
+      }
       this.rejectActivePrompt("unavailable");
     }
   }
@@ -673,10 +758,30 @@ export class BuddyBridge {
    * at a time, so concurrent tool calls line up rather than clobber each
    * other's prompt id.
    */
-  requestApproval(request: ApprovalRequest): Promise<ApprovalOutcome> {
-    if (!this.enabled || this.config.approvals === "off" || !this.connected) {
+  async requestApproval(request: ApprovalRequest): Promise<ApprovalOutcome> {
+    if (!this.enabled || this.config.approvals === "off") {
       return Promise.resolve("unavailable" as const);
     }
+    if (!this.connected) {
+      // A question that blocks a tool is worth interrupting another session for:
+      // wherever the human is looking, that is where the answer has to be given.
+      // But the radio may simply be off, and a tool call must not be parked behind
+      // it -- so the wait is budgeted, and failures cool off. A claim that lands
+      // later still attaches.
+      await this.claimForApproval();
+      if (!this.connected) return "unavailable" as const;
+      return this.queueApproval(request);
+    }
+    return this.queueApproval(request);
+  }
+
+  private async claimForApproval(): Promise<void> {
+    if (this.claimFailedAt !== 0 && Date.now() - this.claimFailedAt < CLAIM_COOLDOWN_MS) return;
+    await withBudget(this.connect(), this.config.claimBudgetMs);
+    if (!this.connected) this.claimFailedAt = Date.now();
+  }
+
+  private queueApproval(request: ApprovalRequest): Promise<ApprovalOutcome> {
     const run = this.gateChain.then(() => this.runApproval(request));
     // Keep the queue alive even if a single approval rejects.
     this.gateChain = run.then(
