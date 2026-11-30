@@ -141,8 +141,17 @@ bool characterInit(const char* name) {
   if (!LittleFS.begin(false)) {
     // begin() fails if already mounted — that's fine on reload
     if (!LittleFS.open("/")) {
-      Serial.println("[char] LittleFS mount failed");
-      return false;
+      // Nothing mountable: a chip that has never had a filesystem, or one
+      // whose partition layout changed under it. Characters are installed into
+      // LittleFS over BLE, so running on gives a pet that can never be given
+      // a body. Format once and remount; a readable filesystem never gets
+      // here.
+      Serial.println("[char] LittleFS mount failed, formatting");
+      if (!LittleFS.begin(true) || !LittleFS.open("/")) {
+        Serial.println("[char] LittleFS format failed");
+        return false;
+      }
+      Serial.println("[char] LittleFS formatted");
     }
   }
 
