@@ -1011,6 +1011,8 @@ static void drawPetStats(const Palette& p) {
   const int GX    = 46;                 // gauges start after the labels
   const int CELLS = twoCol ? 10 : 8;    // graph resolution scales with width
   const int PITCH = twoCol ? 22 : 18;
+  const int CSTEP = twoCol ? 22 : 20;   // right column: level chip down to counters
+  const int RCOL  = twoCol ? 12 : 10;   // right column: between those counters
   const int RX    = twoCol ? 190 : LX;  // right column
   auto pctCells = [&](uint8_t pct) { return (int)pct * CELLS / 100; };
 
@@ -1079,14 +1081,38 @@ static void drawPetStats(const Palette& p) {
   // spend. Below the threshold a bar blinks, because at that point the number is no
   // longer information but a reason to look up.
   if (tama.usageKnown) {
-    // The narrow panel has room for one row and no more: its stats column is a
-    // single running list, and a second and third row would push the lifetime
-    // counters off the bottom of the screen. Since the rows arrive sorted, what it
-    // shows is the binding one.
-    const uint8_t show = twoCol ? tama.usageCount : (uint8_t)(tama.usageCount > 1 ? 1 : tama.usageCount);
+    // How many rows fit is a question about this panel, not about a board name, so it
+    // is answered by measuring -- and measuring means subtracting what has to come
+    // below. A row that does not fit is dropped whole rather than drawn off the bottom
+    // of the screen, and since the rows arrive sorted tightest first, what survives is
+    // the counter most likely to be the reason the next request fails.
+    //
+    // On the wide panel that leaves room for all three: the counters are in their own
+    // column and nothing else comes down this side. On the StampS3 the stats page is
+    // one running list, and the tail below -- the level chip, the step before the
+    // counters, and the five counters -- leaves room for exactly one. (The rates under
+    // the counters are already conditional on their own fit, so they are not counted.)
+    const int tail  = twoCol ? 0 : (PITCH + CSTEP + 4 * RCOL);
+    const int fits  = (H - 8 - y - tail) / PITCH;
+    const uint8_t show = tama.usageCount < fits ? tama.usageCount : (uint8_t)(fits > 0 ? fits : 0);
+    // Spacing them out is the other half of having vertical space, and on the wide
+    // panel this block is the last thing down its side, so the space under it is its
+    // own to distribute. Capped at four pixels, because a block that stretches to meet
+    // the bottom of the screen lines up with nothing else on the page -- the rows above
+    // are PITCH apart and the eye reads the page against that grid.
+    //
+    // Only where there is nothing below, which is not true of the StampS3: its counters
+    // continue under these rows, and a row spaced wider than the fit calculation allowed
+    // would push the last of them off the panel.
+    int pitch = PITCH;
+    if (show > 0 && tail == 0) {
+      const int room = (H - 10 - y) / show;   // last row's glyphs still on screen
+      const int most = PITCH + 4;
+      pitch = room < most ? room : most;
+    }
     for (uint8_t i = 0; i < show; i++) {
       const TamaState::UsageMeter& u = tama.usage[i];
-      y += PITCH;
+      y += pitch;
       spr.setTextColor(p.textDim, p.bg);
       spr.setCursor(LX, y);
       // The gutter is 40px and a tag worked out from a provider's own identifier can
@@ -1139,9 +1165,9 @@ static void drawPetStats(const Palette& p) {
   spr.setTextColor(p.bg, p.body);
   spr.setCursor(RX + 5, ry + 3); spr.printf("Lv %u", stats().level);
 
-  ry += twoCol ? 22 : 20;
+  ry += CSTEP;
   // A touch more air between counters when the column has room for it.
-  const int RPITCH = twoCol ? 12 : 10;
+  const int RPITCH = RCOL;
   spr.setTextColor(p.textDim, p.bg);
   spr.setCursor(RX, ry);
   spr.printf("approved %u", stats().approvals);
