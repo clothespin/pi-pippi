@@ -95,11 +95,16 @@ export default function activate(pi: ExtensionAPI): void {
   let lastCtx: ExtensionContext | undefined;
   let lastError = "";
 
+  // The one place a message reaches the human: recorded for /buddy's status, and
+  // raised in the window when it matters. Everything below logs through this, and
+  // nothing outside `activate` may, since both halves need the closing state.
+  const bridgeLog = (level: string, message: string): void => {
+    if (level === "error") lastError = message;
+    if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`buddy: ${message}`, "warning");
+  };
+
   const bridge = new BuddyBridge(makeTransport(), store, {
-    onLog: (level, message) => {
-      if (level === "error") lastError = message;
-      if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`buddy: ${message}`, "warning");
-    },
+    onLog: bridgeLog,
     onStatus: () => renderStatus(lastCtx),
     // The pet's "ctx" gauge: how full this session's context window is. pi
     // reports a null percent before the first response and again right after a
