@@ -28,3 +28,7 @@ void characterSetPeek(bool peek);
 void characterRenderTo(LovyanGFX* tgt, int cx, int cy);
 
 const Palette& characterPalette();
+
+// "/characters/<name>" of the loaded character, "" when none is. For things
+// that live inside a character pack alongside the GIFs (see sounds.cpp).
+const char* characterPath();

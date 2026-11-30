@@ -159,9 +159,9 @@ IMU talking, not the UI:
 - **Menu → "turn off" is a hard off.** On the AXP192 that is a PMIC shutdown:
   only the power button (or plugging in USB) brings it back — no button on the
   side will wake it the way the StickS3's soft-off does.
-- **Beeps are louder.** Both boards have a speaker and the same chirps, but
-  the Core2's amp drives the whole room; every navigation press is audible
-  across a desk. `sound off` in settings silences it.
+- **Sounds are louder.** The Core2's amplifier drives the whole room, where the
+  other board's is heard at desk distance: every navigation press carries.
+  `sound off` in settings silences everything, cues and tones alike.
 - **Shake and face-down need re-tuning per desk.** The StickS3's IMU axes are
   remapped by M5Unified; the Core2's MPU9250 is read as-mounted, so "face down
   = nap" and "shake = dizzy" may need the device in a particular posture. If
@@ -230,10 +230,37 @@ same scale in every state.
 The whole folder must fit under 1.8MB —
 `gifsicle --lossy=80 -O3 --colors 64` typically cuts 40–60%.
 
-See `characters/bufo/` for a working example.
+### Sounds a pack can carry
+
+A pack may add a `sounds/` folder, and then the device speaks that character's
+theme instead of plain tones. The firmware asks for eight events by name, one
+per meaning, and resolves each to `sounds/<name>.wav`:
+
+`prompt` a permission request arrived · `timeout` one went away without a
+decision from this device · `approve` you allowed it · `deny` you refused it ·
+`move` a cursor moved or a page turned · `apply` an action was taken or a panel
+opened · `arm` something destructive is awaiting a second press · `wipe` it was
+executed.
+
+`tools/prep_sounds.py <pack>` fills that folder from the Office 97 set and is
+not optional plumbing: it converts to the one format M5Unified's `playWav`
+accepts (uncompressed PCM, 8-16 bit) and checks every file against that
+library's own header rules before the pack is flashed. Two of the original
+Office files would simply have failed on the device: `reminder.wav` is IMA
+ADPCM, which `playWav` rejects outright, and the 16-bit ones carry a `LIST`
+block that moves the first sub-chunk out of place. It also loudness-normalises,
+because the shipped levels span about 20 dB and that is the difference between
+an inaudible cue and a wince at 3am.
+
+Nothing is silent if a pack has no sounds, or has three, or a sound the device
+cannot load: each event falls back to the tone that board used before sounds
+existed. A character is themed, never required.
+
+See `characters/bufo/` for a working example and `characters/clippy/` for one
+that carries all eight sounds as well.
 
 If you're iterating on a character and would rather skip the BLE round-trip,
-`tools/flash_character.py -e m5stack-core2 characters/bufo` stages it into
+`tools/flash_character.py -e m5stack-core2 characters/clippy` stages it into
 `data/` and runs `pio run -t uploadfs` directly over USB. The `-e` is required
 while the project defines more than one board: a filesystem image carries no
 chip check, so the tool refuses to guess which one is on the cable.
@@ -245,7 +272,7 @@ chip check, so the tool refuses to guess which one is on the cable.
 | `sleep`     | bridge not connected        | eyes closed, slow breathing |
 | `idle`      | connected, nothing urgent   | blinking, looking around    |
 | `busy`      | sessions actively running   | sweating, working           |
-| `attention` | approval pending            | alert, LED/chirp            |
+| `attention` | approval pending            | alert, solid status LED     |
 | `celebrate` | level up (every 50K tokens) | confetti, bouncing          |
 | `dizzy`     | you shook the device        | spiral eyes, wobbling       |
 | `heart`     | approved in under 5s        | floating hearts             |
@@ -264,6 +291,29 @@ against its own clock because providers report counts and no time) — and the
 135px StampS3 stacks the same rows, dropping the two rates when the panel runs
 out of height rather than drawing them off the bottom. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
 two boards read alike.
+
+## Status LED
+
+On the Core2 the green front LED is a session indicator, positioned to be read
+without looking at the panel:
+
+| light      | meaning                                            |
+| ---------- | -------------------------------------------------- |
+| solid      | a session is waiting on your decision              |
+| breathing  | the model is working; nothing is wanted from you   |
+| off        | nothing claimed, nothing happening                 |
+
+The face waits for three running sessions before it looks busy; the LED says so
+at one, because "one session working" versus "one session waiting on you" is the
+distinction the light is for. Breathing is ramped in software - the Core2 v1.1's
+AXP2101 has no LED brightness control, only on/off, so on that revision it
+degrades to a slow pulse, which is still not the solid light that means *you*.
+`led off` in settings turns the indicator off entirely.
+
+There is no sound attached to holding a state. An earlier build chirped every ten
+seconds while a request went unanswered, which turned a steady condition into a
+repeating noise; a request is now heard once on arrival and once if it goes away
+unanswered, and the silence in between means nothing is happening.
 
 ## Project layout
 

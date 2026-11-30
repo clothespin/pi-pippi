@@ -72,8 +72,22 @@ export interface Snapshot {
    */
   prefill?: number;
   decode?: number;
+  /**
+   * Which half of a response the model is in right now: `prefill` is reading
+   * the prompt (waiting for the first token), `decode` is writing the answer.
+   * The status LED breathes at two different rates for exactly this, so the
+   * person across the room can tell "still thinking" from "answering".
+   *
+   * Transient by nature, so a snapshot that omits it means "no phase", not
+   * "unchanged": the device clears its field on absent, the same rule the
+   * prompt uses. A phase the device remembers after the turn ended would keep
+   * the light breathing over a machine that has stopped working.
+   */
+  phase?: Phase;
   prompt?: Prompt;
 }
+
+export type Phase = "prefill" | "decode";
 
 export interface Prompt {
   id: string;
@@ -201,6 +215,12 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
   if (prefill !== undefined) clamped.prefill = prefill;
   const decode = rateOrUndefined(snapshot.decode);
   if (decode !== undefined) clamped.decode = decode;
+  // Enumerated rather than passed through: the firmware switches on the string,
+  // so a value it has never heard of must not reach it at all. Omitting is also
+  // how "no phase" travels, which is why there is no else branch here.
+  if (snapshot.phase === "prefill" || snapshot.phase === "decode") {
+    clamped.phase = snapshot.phase;
+  }
   if (snapshot.prompt) {
     clamped.prompt = {
       id: truncateBytes(snapshot.prompt.id, MAX_PROMPT_ID_BYTES),

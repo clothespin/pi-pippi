@@ -38,6 +38,17 @@ const base = {
   tokens_today: 0,
 };
 
+test("clampSnapshot passes a known phase and drops an unknown one", () => {
+  assert.equal(clampSnapshot({ ...base, phase: "prefill" }).phase, "prefill");
+  assert.equal(clampSnapshot({ ...base, phase: "decode" }).phase, "decode");
+  // The firmware switches on the string, so a phase it has never heard of must
+  // not reach it; omitting is also how "no phase" travels, so there is no value
+  // to send in its place.
+  const odd = clampSnapshot({ ...base, phase: "sideways" as never });
+  assert.equal("phase" in odd, false);
+  assert.equal("phase" in clampSnapshot({ ...base, phase: undefined }), false);
+});
+
 test("truncateBytes counts UTF-8 bytes, not characters", () => {
   assert.equal(truncateBytes("abc", 5), "abc");
   // U+2026 is 3 bytes, so a 5 byte budget keeps 2 characters plus the ellipsis.

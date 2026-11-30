@@ -4,6 +4,11 @@
 #include "ble_bridge.h"
 #include "xfer.h"
 
+// Which half of a response the bridge says the model is in, for the status
+// LED's two breathing rates. A byte-sized enum rather than the wire's strings:
+// the LED has two periods to choose between and nothing else to ask.
+enum : uint8_t { PHASE_NONE = 0, PHASE_PREFILL, PHASE_DECODE };
+
 struct TamaState {
   uint8_t  sessionsTotal;
   uint8_t  sessionsRunning;
@@ -23,6 +28,10 @@ struct TamaState {
   // widest possible value still fits the stats column on the narrowest panel.
   uint16_t prefillTps;
   uint16_t decodeTps;
+  // Which half of a response the bridge says the model is in right now, for the
+  // status LED's two breathing rates. PHASE_NONE for an older bridge, which is
+  // why the LED falls back to the slow cycle rather than going dark.
+  uint8_t  phase;
   uint32_t lastUpdated;
   char     msg[24];
   bool     connected;
@@ -135,6 +144,15 @@ static void _applyJson(const char* line, TamaState* out) {
     uint32_t tps = doc["decode"];
     out->decodeTps = tps > 9999 ? 9999 : (uint16_t)tps;
   }
+  // The opposite of ctx above, and deliberately so. prefillTps and decodeTps
+  // are history -- a speed you measured five minutes ago is still a speed --
+  // while the phase is happening now: the bridge sends "prefill" or "decode"
+  // only while a response is in flight, and omitting the key is how it says
+  // there isn't one. A phase held past its turn would keep the status LED
+  // breathing over a model that has stopped.
+  const char* ph = doc["phase"];
+  out->phase = !ph ? PHASE_NONE : strcmp(ph, "decode")  == 0 ? PHASE_DECODE
+                       : strcmp(ph, "prefill") == 0 ? PHASE_PREFILL : PHASE_NONE;
   const char* m = doc["msg"];
   if (m) { strncpy(out->msg, m, sizeof(out->msg)-1); out->msg[sizeof(out->msg)-1]=0; }
   JsonArray la = doc["entries"];
@@ -198,6 +216,7 @@ inline void dataPoll(TamaState* out) {
     out->ctxKnown = false;   // nothing real to gauge
     out->prefillTps = 0;     // speeds belong to the session that produced them
     out->decodeTps  = 0;
+    out->phase      = PHASE_NONE;   // nothing is in flight but the demo itself
     out->connected = true;
     snprintf(out->msg, sizeof(out->msg), "demo: %s", s.n);
     return;
@@ -227,6 +246,9 @@ inline void dataPoll(TamaState* out) {
     out->ctxKnown = false;   // no bridge: the gauge must not freeze at a stale fill
     out->prefillTps = 0;
     out->decodeTps  = 0;
+    // ...but a phase does freeze badly here: with no bridge the model is not
+    // reading or writing, so the light must not go on breathing it.
+    out->phase      = PHASE_NONE;
     strncpy(out->msg, "No Pi connected", sizeof(out->msg)-1);
     out->msg[sizeof(out->msg)-1]=0;
   }

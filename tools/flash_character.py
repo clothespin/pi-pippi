@@ -45,7 +45,10 @@ def flash(src: Path, env: str) -> None:
         sys.exit(f"no manifest.json in {src} — run tools/prep_character.py first")
     name = json.loads((src / "manifest.json").read_text())["name"]
 
-    total = sum(f.stat().st_size for f in src.iterdir() if f.is_file())
+    # Walked, not iterdir: a pack's sounds/ subdirectory is part of what gets
+    # flashed, and a cap that only counted the GIFs would wave a too-big pack
+    # through to a mount failure on the device.
+    total = sum(f.stat().st_size for f in src.rglob("*") if f.is_file())
     if total > CAP:
         sys.exit(f"{total:,} bytes — over the {CAP:,} LittleFS cap")
 

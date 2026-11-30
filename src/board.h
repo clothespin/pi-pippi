@@ -34,6 +34,17 @@
   static const bool BOARD_CANVAS_PSRAM   = true;
   // The PMIC reports a charge level, so the voltage→% guess is only a fallback.
   static const bool BOARD_HAS_PMIC_GAUGE = true;
+  // The green front LED is not on an ESP32 pin: it hangs off the AXP192's GPIO1
+  // and is written over I2C (Power_Class::setLed, reg 0x9A). M5Unified also
+  // covers the Core2 v1.1's AXP2101, which has on/off but no brightness.
+  static const bool BOARD_HAS_STATUS_LED  = true;
+  // Budget for the resident event sounds (see sounds.cpp). The whole set from
+  // tools/prep_sounds.py is ~88KB and fits here because the samples live in the
+  // same PSRAM the canvas does. Whether a board has a speaker at all is left to
+  // the runtime -- playWav() says no and the event plays as a tone -- rather
+  // than asserted here, because the amplifier a given revision carries is not
+  // something a compile-time constant should claim.
+  static const uint32_t BOARD_SOUND_CACHE = 256 * 1024;
   static const char BOARD_NAME[]         = "M5Stack Core2";
   static const char BOARD_MCU[]          = "ESP32";
 
@@ -59,6 +70,14 @@
   static const bool BOARD_PORTRAIT_PANEL = true;
   static const bool BOARD_CANVAS_PSRAM   = false;
   static const bool BOARD_HAS_PMIC_GAUGE = false;
+  // No brightness-led path: Power_Class::setLed has cases for the PaperS3 and
+  // the C6 boards and none for this one, so the call would go nowhere.
+  static const bool BOARD_HAS_STATUS_LED  = false;
+  // No PSRAM, so this comes out of the internal heap the Bluetooth stack also
+  // wants. Sized to the set tools/prep_sounds.py actually emits (87,876B as of
+  // this writing) with a little room, since a cue that does not fit plays as a
+  // tone and a refused allocation is a tone rather than a crash.
+  static const uint32_t BOARD_SOUND_CACHE = 96 * 1024;
   static const char BOARD_NAME[]         = "M5Stack StampS3";
   static const char BOARD_MCU[]          = "ESP32-S3";
 
@@ -112,6 +131,10 @@ ChargeState boardCharge();
 void     boardLcdSleep(bool off);
 // Brightness from the legacy 8 (dim) .. 100 scale the UI uses.
 void     boardSetBrightness(uint8_t legacy);
+
+// ─────────────────────── status LED ───────────────────────
+// The session indicator: 0 off, 255 full. Boards without one ignore it.
+void     boardStatusLed(uint8_t level);
 // Ask the PMIC to cut power. Boards without a PMIC restart instead.
 void     boardPowerOff();
 
@@ -122,6 +145,14 @@ void     boardPowerOff();
 bool     boardCreateCanvas(M5Canvas& canvas);
 // "psram" / "internal" for the DEVICE info page.
 const char* boardCanvasSource();
+
+// A sound sample buffer. PSRAM first on boards that have it, for the same
+// reason as the canvas: the Bluetooth stack owns most of the internal heap.
+// M5Unified's speaker task memcpy()s from this pointer into its own DMA
+// buffer, so the samples themselves need no DMA capability. nullptr if the
+// allocation was refused, which the caller answers with a tone.
+void*    boardAllocSound(size_t n);
+void     boardFreeSound(void* p);
 
 // ──────────────────────────── touch ────────────────────────────────────
 // One logical touch gesture, polled once per loop(). No-op on boards

@@ -20,14 +20,11 @@ static void startBt() {
 }
 
 #include "character.h"
+#include "sounds.h"   // event sounds: pack WAVs, tone fallback
 #include "stats.h"
 // W, H and CX come from board.h (135x240 portrait on the StampS3,
 // 320x240 landscape on the Core2).
 const int CY_BASE = 120;
-// StickS3 has no discrete red LED — the legacy blink-on-attention UX is a
-// no-op on this board. Set to -1 so pinMode/digitalWrite calls are gated.
-const int LED_PIN = -1;
-
 // Colors used across multiple UI surfaces
 const uint16_t HOT   = 0xFA20;   // red-orange: warnings, impatience, deny
 const uint16_t PANEL = 0x2104;   // overlay panel background
@@ -120,8 +117,25 @@ static void wake() {
 }
 bool     responseSent = false;
 
-static void beep(uint16_t freq, uint16_t dur) {
-  if (settings().sound) M5.Speaker.tone(freq, dur);
+// The two breathing rates of the status LED. The period itself is the message:
+// n while the model reads its prompt, 2n while it writes the answer, so the two
+// waits look different from across the desk. Half a cycle apart in the ratio the
+// eye tells apart without a stopwatch; the slow one is also what an older bridge
+// gets, since it reports no phase and never asked to be told apart.
+const uint32_t BREATH_PREFILL_MS = 1200;
+const uint32_t BREATH_DECODE_MS  = 2400;
+
+// Slow fade in and out. Sinusoidal so the turn-around at each end is smooth
+// rather than a stutter, and quantised to eight levels because every level is an
+// I2C write to the PMIC. Floored above off, so it dims and swells instead of
+// blinking. On a Core2 v1.1 the AXP2101 has no brightness control at all
+// (M5Unified writes on/off), where this degrades to a pulse at the same rate --
+// faster or slower, still never the solid light that means "you".
+static uint8_t breathe(uint32_t nowMs, uint32_t periodMs) {
+  static const uint8_t LEVELS[] = { 24, 48, 80, 116, 152, 192, 224, 255 };
+  const float t = (float)(nowMs % periodMs) / (float)periodMs;
+  const float s = 0.5f - 0.5f * cosf(t * 6.2831853f);
+  return LEVELS[(int)(s * (sizeof(LEVELS) - 1))];
 }
 
 static void sendCmd(const char* json) {
@@ -203,11 +217,11 @@ static void applyReset(uint8_t idx) {
   if (!armed) {
     resetConfirmIdx = idx;
     resetConfirmUntil = now + 3000;
-    beep(1400, 60);
+    playSound(Snd::Arm);
     return;
   }
 
-  beep(800, 200);
+  playSound(Snd::Wipe);
   if (idx == 0) {
     // delete char: wipe /characters/, reboot into ASCII mode
     File d = LittleFS.open("/characters");
@@ -1199,7 +1213,7 @@ static void approvePrompt() {
   responseSent = true;
   uint32_t tookS = (millis() - promptArrivedMs) / 1000;
   statsOnApproval(tookS);
-  beep(2400, 60);
+  playSound(Snd::Approve);
   if (tookS < 5) triggerOneShot(P_HEART, 2000);
 }
 
@@ -1209,23 +1223,23 @@ static void denyPrompt() {
   sendCmd(cmd);
   responseSent = true;
   statsOnDenial();
-  beep(600, 60);
+  playSound(Snd::Deny);
 }
 
 static void doNext(bool inPrompt) {
   if (inPrompt) { approvePrompt(); return; }
+  // Every path below moves a cursor or turns a page, so the cue goes once here
+  // rather than once per branch: a branch added later cannot forget it, and a
+  // key held to cycle pages cannot queue two per step.
+  playSound(Snd::Move);
   if (resetOpen) {
-    beep(1800, 30);
     resetSel = (resetSel + 1) % RESET_N;
     resetConfirmIdx = 0xFF;
   } else if (settingsOpen) {
-    beep(1800, 30);
     settingsSel = (settingsSel + 1) % SETTINGS_N;
   } else if (menuOpen) {
-    beep(1800, 30);
     menuSel = (menuSel + 1) % MENU_N;
   } else {
-    beep(1800, 30);
     displayMode = (displayMode + 1) % DISP_COUNT;
     applyDisplayMode();
   }
@@ -1234,23 +1248,24 @@ static void doNext(bool inPrompt) {
 static void doAct(bool inPrompt) {
   if (inPrompt) { denyPrompt(); return; }
   if (resetOpen) {
-    beep(2400, 30);
+    // No cue here: applyReset() plays the arming sound or the wipe, and a sound
+    // issued in the same pass as one of those is cut off after a few ms.
     applyReset(resetSel);
   } else if (settingsOpen) {
-    beep(2400, 30);
+    playSound(Snd::Apply);
     applySetting(settingsSel);
   } else if (menuOpen) {
-    beep(2400, 30);
+    playSound(Snd::Apply);
     menuConfirm();
   } else if (displayMode == DISP_INFO) {
-    beep(2400, 30);
+    playSound(Snd::Apply);
     infoPage = (infoPage + 1) % INFO_PAGES;
   } else if (displayMode == DISP_PET) {
-    beep(2400, 30);
+    playSound(Snd::Apply);
     petPage = (petPage + 1) % PET_PAGES;
     applyDisplayMode();
   } else {
-    beep(2400, 30);
+    playSound(Snd::Apply);
     msgScroll = (msgScroll >= 30) ? 0 : msgScroll + 1;
   }
 }
@@ -1258,6 +1273,7 @@ static void doAct(bool inPrompt) {
 // Close whatever sub-panel is open, else toggle the main menu. Shared by the
 // long-press and the dedicated third button / touch hold.
 static void toggleOverlayMenu() {
+  playSound(Snd::Apply);   // opens or closes a panel, whichever this was
   if (resetOpen) { resetOpen = false; }
   else if (settingsOpen) { settingsOpen = false; characterInvalidate(); }
   else {
@@ -1284,7 +1300,7 @@ static void handleTouch(bool inPrompt) {
     if (contact) wake();
     return;
   }
-  if (g.holdStart) { beep(800, 60); toggleOverlayMenu(); return; }
+  if (g.holdStart) { toggleOverlayMenu(); return; }
   if (g.swipeLeft)  { doNext(inPrompt); return; }
   if (g.swipeRight) { doAct(inPrompt);  return; }
   if (!g.tap) return;
@@ -1297,11 +1313,11 @@ static void handleTouch(bool inPrompt) {
     // the reset panel applyReset() is its own two-tap arming, so this cannot
     // wipe anything by accident.
     case HIT_MENU:
-      beep(1800, 30); menuSel = h.payload; menuConfirm(); break;
+      playSound(Snd::Apply); menuSel = h.payload; menuConfirm(); break;
     case HIT_SETTING:
-      beep(1800, 30); settingsSel = h.payload; applySetting(settingsSel); break;
+      playSound(Snd::Apply); settingsSel = h.payload; applySetting(settingsSel); break;
     case HIT_RESET:
-      beep(1800, 30); resetSel = h.payload; applyReset(resetSel); break;
+      resetSel = h.payload; applyReset(resetSel); break;   // applyReset cues itself
     case HIT_ART:
     default:
       doNext(inPrompt);
@@ -1318,10 +1334,6 @@ void setup() {
   M5.Lcd.setRotation(0);
   // M5Unified initializes IMU and Speaker from M5.begin() when present.
   startBt();
-  if (LED_PIN >= 0) {
-    pinMode(LED_PIN, OUTPUT);
-    digitalWrite(LED_PIN, HIGH);   // off
-  }
   applyBrightness();
   lastInteractMs = millis();
   statsLoad();
@@ -1395,23 +1407,31 @@ void loop() {
 
   if ((int32_t)(now - oneShotUntil) >= 0) activeState = baseState;
 
-  // Attention indicator. Boards with a discrete LED pulse it; boards without
-  // (StickS3) emit a soft chirp every ~10s so an unanswered prompt doesn't
-  // sit unseen across the room. The settings().led toggle gates both.
-  if (LED_PIN >= 0) {
-    if (activeState == P_ATTENTION && settings().led) {
-      digitalWrite(LED_PIN, (now / 400) % 2 ? LOW : HIGH);
-    } else {
-      digitalWrite(LED_PIN, HIGH);
-    }
-  } else {
-    static uint32_t lastAttentionPing = 0;
-    if (activeState == P_ATTENTION && settings().led
-        && now - lastAttentionPing > 10000) {
-      beep(1500, 30);
-      lastAttentionPing = now;
+  // Session indicator, readable across the room with the screen dark. It says
+  // what the session needs from you, and nothing else:
+  //   solid      a session is waiting on your decision
+  //   breathing  the model is working (reading the prompt, writing the answer)
+  //   off        nothing claimed, nothing happening
+  // The face waits for three running sessions before it looks busy; the LED
+  // says so at one, because one session working versus one session waiting on
+  // you is the difference the light is for. Deliberately no sound here: a chirp
+  // on a timer marks a state the pet is merely sitting in, and steady state is
+  // quiet. An unanswered request is heard once, when it arrives, and once more
+  // if it goes away without a decision.
+  // Prefill or decode is the bridge's to know and not the device's to guess: it
+  // is the one that sees the request go out and the first token come back. A
+  // bridge that has never heard of the field leaves phase at none, and the light
+  // breathes slowly, as it did before there were two rates.
+  uint8_t ledLevel = 0;
+  if (settings().led) {
+    if (tama.sessionsWaiting > 0)      ledLevel = 255;
+    else if (tama.sessionsRunning > 0) {
+      const uint32_t period = tama.phase == PHASE_PREFILL ? BREATH_PREFILL_MS
+                                                          : BREATH_DECODE_MS;
+      ledLevel = breathe(now, period);
     }
   }
+  boardStatusLed(ledLevel);
 
   // shake → dizzy + force scenario advance
   if (now - lastShakeCheck > 50) {
@@ -1433,13 +1453,20 @@ void loop() {
   // BtnA: step through fake scenarios
   // Prompt arrival: beep, reset response flag
   if (strcmp(tama.promptId, lastPromptId) != 0) {
+    // A request left the screen. If the slot is now empty and this device never
+    // answered it, it was taken on the desktop or abandoned: that is the moment
+    // the whoosh marks. Tested before lastPromptId and responseSent are
+    // overwritten, since after that there is nothing left to ask. Nothing of
+    // the kind existed before -- promptArrivedMs only ever fed the stats line
+    // and the quick-approval easter egg, so a request could only end silently.
+    if (lastPromptId[0] && !tama.promptId[0] && !responseSent) playSound(Snd::Timeout);
     strncpy(lastPromptId, tama.promptId, sizeof(lastPromptId)-1);
     lastPromptId[sizeof(lastPromptId)-1] = 0;
     responseSent = false;
     if (tama.promptId[0]) {
       promptArrivedMs = millis();
       wake();
-      beep(1200, 80);   // alert chirp
+      playSound(Snd::Prompt);
       // Jump to the approval screen no matter what was open — drawApproval
       // only runs from drawHUD which only runs in DISP_NORMAL.
       displayMode = DISP_NORMAL;
@@ -1467,7 +1494,6 @@ void loop() {
 
   if (M5.BtnA.pressedFor(600) && !btnALong && !swallowBtnA) {
     btnALong = true;
-    beep(800, 60);
     toggleOverlayMenu();
   }
   if (M5.BtnA.wasReleased()) {
@@ -1486,7 +1512,7 @@ void loop() {
   // StampS3 long-press does. On the StampS3 BtnC never fires.
   if (BOARD_HAS_BTN_C && M5.BtnC.wasPressed()) {
     if (screenOff) { /* the wake above is enough */ }
-    else { beep(800, 60); toggleOverlayMenu(); }
+    else { toggleOverlayMenu(); }
   }
 
   handleTouch(inPrompt);
@@ -1548,7 +1574,7 @@ void loop() {
 
   static uint32_t lastPasskey = 0;
   uint32_t pk = blePasskey();
-  if (pk && !lastPasskey) { wake(); beep(1800, 60); }
+  if (pk && !lastPasskey) { wake(); playSound(Snd::Apply); }
   lastPasskey = pk;
 
   if (napping || screenOff || landscapeClock) {

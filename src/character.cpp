@@ -254,6 +254,8 @@ bool characterInit(const char* name) {
 }
 
 bool characterLoaded() { return loaded; }
+
+const char* characterPath() { return loaded ? basePath : ""; }
 const Palette& characterPalette() { return pal; }
 
 // One-shot half-scale render to an arbitrary surface (M5.Lcd for the

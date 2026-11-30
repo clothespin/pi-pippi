@@ -23,6 +23,7 @@ import {
 } from "./approvals.ts";
 import {
   type PermissionDecision,
+  type Phase,
   type Snapshot,
   type TurnEvent,
   clampSnapshot,
@@ -494,6 +495,18 @@ export class BuddyBridge {
     this.firstTokenMs = Date.now();
   }
 
+  /**
+   * Which half of the response is in progress. Read off the same two marks the
+   * speed measurement uses, never tracked alongside them: a phase kept in its
+   * own field can disagree with the timestamps that define it, and the status
+   * LED would then be wrong about the only thing it is there to say. Both marks
+   * clear in noteResponseSpeed, so "finished" needs no third state.
+   */
+  private responsePhase(): Phase | undefined {
+    if (!this.responseStartMs) return undefined;
+    return this.firstTokenMs ? "decode" : "prefill";
+  }
+
   noteResponseSpeed(usage: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }): void {
     const started = this.responseStartMs;
     const first = this.firstTokenMs;
@@ -601,6 +614,7 @@ export class BuddyBridge {
       ctx: this.readContextUsage(),
       prefill: this.meanRate(this.prefillSamples),
       decode: this.meanRate(this.decodeSamples),
+      phase: this.responsePhase(),
       prompt,
     });
   }

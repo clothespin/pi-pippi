@@ -1,4 +1,5 @@
 #include "board.h"
+#include <esp_heap_caps.h>
 
 // ─────────────────────────────────────────────────────────────────────
 // Implementation of the board abstraction declared in board.h.
@@ -18,6 +19,29 @@ bool boardCreateCanvas(M5Canvas& canvas) {
   }
   if (canvas.createSprite(W, H)) { _canvasSrc = "internal"; return true; }
   return false;
+}
+
+void* boardAllocSound(size_t n) {
+  if (BOARD_CANVAS_PSRAM) {
+    void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+  }
+  return heap_caps_malloc(n, MALLOC_CAP_8BIT);
+}
+
+void boardFreeSound(void* p) {
+  if (p) heap_caps_free(p);
+}
+
+void boardStatusLed(uint8_t level) {
+  if (!BOARD_HAS_STATUS_LED) return;
+  // Every level is an I2C transaction to the PMIC, on the same internal bus as
+  // the touch controller, and the breathing indicator asks for a new one every
+  // time through loop(). Only send transitions.
+  static int last = -1;
+  if ((int)level == last) return;
+  last = level;
+  M5.Power.setLed(level);
 }
 
 // ──────────────────────────── power ────────────────────────────────────

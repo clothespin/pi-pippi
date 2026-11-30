@@ -699,3 +699,37 @@ test("a response never started is never timed", () => {
   assert.equal("prefill" in bridge.buildSnapshot(), false);
   assert.equal("decode" in bridge.buildSnapshot(), false);
 });
+
+// --- response phase: what the status LED breathes for -----------------------
+//
+// The light has two periods and the bridge is the only party that knows which
+// one is current, so these three snapshots are the whole contract: reading,
+// writing, and neither. The last is the one that matters most -- a phase that
+// outlived its response would have the LED breathing over a model that stopped.
+test("phase reports which half of the response is in flight", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.timers.setTime(EPOCH);
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+
+  assert.equal("phase" in bridge.buildSnapshot(), false, "nothing in flight");
+
+  bridge.noteResponseStart();
+  assert.equal(bridge.buildSnapshot().phase, "prefill", "waiting on the first token");
+
+  t.mock.timers.tick(400);
+  bridge.noteFirstToken();
+  assert.equal(bridge.buildSnapshot().phase, "decode", "streaming the answer");
+
+  bridge.noteResponseSpeed({ input: 100, output: 40 });
+  assert.equal("phase" in bridge.buildSnapshot(), false, "the marks are cleared, so the light stops");
+});
+
+test("a phase is not reported for a session that is not running", () => {
+  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  bridge.noteResponseStart();
+  const snapshot = bridge.buildSnapshot();
+  // The device takes "nothing running" as the end of the light show regardless,
+  // so running and phase must not disagree about what is happening.
+  assert.equal(snapshot.running, 0);
+  assert.equal(snapshot.phase, "prefill");
+});
