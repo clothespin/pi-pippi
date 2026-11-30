@@ -11,6 +11,10 @@
  * so a walk-away session has a choke point.
  */
 
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+
 export type ApprovalPolicy = "off" | "dangerous" | "all";
 
 export interface GateDecision {
@@ -61,6 +65,63 @@ export const SENSITIVE_PATHS: RegExp[] = [
   /(^|\/)\.bashrc$|(^|\/)\.zshrc$|(^|\/)\.profile$/,
 ];
 
+/**
+ * Directories whose contents are throwaways: writing there is not "outside the
+ * workspace" and does not deserve an interrupt. os.tmpdir() is in the list
+ * beside the literal POSIX ones because macOS puts $TMPDIR under /var/folders
+ * and Windows puts it somewhere else entirely, and the device-side prompt is
+ * supposed to mean the same thing on every host.
+ */
+function scratchRoots(): string[] {
+  const roots = new Set<string>();
+  for (const dir of ["/tmp", "/var/tmp", tmpdir()]) {
+    if (!dir) continue;
+    roots.add(resolve(dir));
+    // macOS spells /tmp as /private/tmp the moment anything resolves it, and
+    // callers hand us whichever spelling they started from.
+    try {
+      roots.add(resolve(realpathSync(dir)));
+    } catch {
+      // Not on this host: the plain spelling still stands.
+    }
+  }
+  return [...roots];
+}
+
+const SCRATCH_DIRS = scratchRoots();
+
+/**
+ * Is `abs` at or under `root`? Both must already be absolute and normalized
+ * (resolve() does that). A prefix test is not the same thing: `startsWith(root)`
+ * calls /work/m5stack-buddy-evil/x a descendant of /work/m5stack-desktop-buddy,
+ * and relative() has no such sibling confusion because it answers structurally.
+ *
+ * We never resolve the *target* against the filesystem. Only the roots get
+ * realpath'd, because a symlink inside the workspace pointing outward would
+ * otherwise launder a write to anywhere, and the target usually does not exist
+ * yet anyway.
+ */
+function inside(root: string, abs: string): boolean {
+  const rel = relative(root, abs);
+  if (rel === "" || rel === ".") return true;
+  if (isAbsolute(rel)) return false; // different drive or UNC root
+  // "..foo" is a sibling-free filename, not a traversal: compare against ".."
+  // and ".."+separator, not against the two-character prefix.
+  return rel !== ".." && !rel.startsWith(`..${sep}`);
+}
+
+/**
+ * A path that means "somewhere under a home directory": `~`, `~/x`, or a
+ * `~user/x` expansion. Deliberately not any string starting with a tilde, so a
+ * file actually named `~scratch.txt` in the workspace is just a file.
+ */
+const HOME_REF = /^~($|[\\/]|[^\\/]+[\\/])/;
+
+/** The file a call targets, however that tool happens to spell the field. */
+function targetOf(input: Record<string, unknown>): string | undefined {
+  return asString(input.path) ?? asString(input.file) ?? asString(input.filePath) ?? asString(input.filename);
+}
+
 /** Tools worth considering at all; the rest run freely. */
 const GATEABLE = new Set(["bash", "write", "edit", "edit_file", "apply_patch", "str_replace_editor"]);
 
@@ -81,8 +142,7 @@ function asString(value: unknown): string | undefined {
 export function previewInput(toolName: string, input: Record<string, unknown>): string {
   const command = asString(input.command) ?? asString(input.cmd);
   if (command) return command;
-  const target =
-    asString(input.path) ?? asString(input.file) ?? asString(input.filePath) ?? asString(input.filename);
+  const target = targetOf(input);
   if (target) {
     const extra = asString(input.content) ?? asString(input.oldText) ?? asString(input.text);
     return extra ? `${target} — ${extra.slice(0, 60)}` : target;
@@ -112,12 +172,19 @@ export function classifyToolCall(
   }
 
   // write / edit: gate sensitive files, and anything escaping the workspace.
-  const target = asString(input.path) ?? asString(input.file) ?? asString(input.filePath) ?? "";
+  const target = targetOf(input) ?? "";
   for (const pattern of SENSITIVE_PATHS) {
     if (pattern.test(target)) return { gate: true, tool, hint, risk: "sensitive path" };
   }
-  const cwd = options.cwd ?? process.cwd();
-  if (target.startsWith("~") || (target.startsWith("/") && !target.startsWith(cwd))) {
+  // ctx.cwd is whatever the session was started in and may be relative, so
+  // normalize it before treating it as a boundary; a relative root makes
+  // relative() answer against process.cwd() instead.
+  const root = resolve(options.cwd ?? process.cwd());
+  // "~" is left unexpanded on purpose: expanding it means trusting the host
+  // environment, and $HOME is outside both the workspace and the scratch roots,
+  // so the answer is "gate" either way.
+  const abs = HOME_REF.test(target) ? null : resolve(root, target);
+  if (abs === null || !(inside(root, abs) || SCRATCH_DIRS.some((d) => inside(d, abs)))) {
     return { gate: true, tool, hint, risk: "outside workspace" };
   }
   return { gate: false, tool, hint };

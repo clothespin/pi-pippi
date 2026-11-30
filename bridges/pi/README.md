@@ -80,8 +80,16 @@ pattern (recursive delete, `sudo`/`doas`/`pkexec`, `dd` to a raw device,
 `/usr`, `DELETE TRUNCATE TABLE`, `kubectl`/`terraform`/`helm` apply-destroy,
 `aws delete|terminate`, …) plus `write`/`edit`/`apply_patch` calls that touch
 a sensitive file (`.env`, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `.netrc`,
-`id_rsa`, `credentials`, shell rc files) or an absolute path outside the
-workspace. The list lives in `approvals.ts` and is meant to be edited.
+`id_rsa`, `credentials`, shell rc files) or a path that resolves outside the
+workspace. Resolution is structural (`resolve(cwd, target)` plus a relative
+containing check), so `../other-repo/x.ts` gates the same as
+`/home/you/other-repo/x.ts`, and a sibling directory whose name merely starts
+with the workspace's name is not mistaken for a descendant. `/tmp`, `/var/tmp`
+and `os.tmpdir()` count as scratch space and never gate on location — though
+they still gate on the sensitive-file rules, because `/tmp/.env` is a secret
+file in a scratch directory. The lists live in `approvals.ts` and are meant to
+be edited; `apply_patch` bodies are not parsed for paths, so a patch is only
+gated by the tool-level rules.
 `all` gates every tool call; `off` disables the gate but keeps the pet
 animating.
 
