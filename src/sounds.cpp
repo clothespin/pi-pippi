@@ -36,6 +36,28 @@ static_assert((int)Snd::COUNT_ == sizeof(g) / sizeof(g[0]),
 
 uint32_t resident = 0;
 
+// M5Unified squares the master volume and squares the channel volume on top of
+// it (Speaker_Class.inl: `volume = magnification * _master_volume * _master_volume`
+// and then `tmp = ch_info->volume; tmp *= tmp`), and _master_volume defaults to
+// 64 of 255. A sample normalised to -16 LUFS therefore reaches the amp at about a
+// sixteenth of its amplitude -- not quiet on the Core2, absent. The tone() that
+// this file falls back to is a full-scale square wave, which is why the default
+// looks harmless until you ship an actual recording, and why the device played
+// the clip, verified the header, and stayed inaudible.
+//
+// 128 is four times the default amplitude, +12dB. The law is quadratic, so the
+// next step up from here is 181 (+6dB), not 256; if a pack ever ships hot enough
+// to wince, that is the number to move and not the pack.
+constexpr uint8_t MASTER_VOLUME = 128;
+
+// Tones get a channel of their own, at the volume that leaves them exactly where
+// they always were: the old loudness was master 64 x channel 255, and holding
+// that product while doubling the master needs 64*255/128 = 127.5. Without this
+// the fix below would put every fallback beep 12dB louder than the device the
+// README already calls loud.
+constexpr int     TONE_CHANNEL  = 1;
+constexpr uint8_t TONE_VOLUME   = 128;
+
 bool load(Entry& e) {
   const char* base = characterPath();
   if (!base || !base[0]) return false;
@@ -68,6 +90,15 @@ bool load(Entry& e) {
 
 void playSound(Snd id) {
   if (!settings().sound) return;
+  // Once, before anything can be heard. setVolume() only stores a byte that the
+  // speaker task reads per mix, so it is safe here rather than at boot, and
+  // doing it here means the speaker is configured by the only file that uses it.
+  static bool voiced = false;
+  if (!voiced) {
+    voiced = true;
+    M5.Speaker.setVolume(MASTER_VOLUME);
+    M5.Speaker.setChannelVolume(TONE_CHANNEL, TONE_VOLUME);
+  }
   const unsigned i = (unsigned)id;
   if (i >= sizeof(g) / sizeof(g[0])) return;
   Entry& e = g[i];
@@ -77,12 +108,15 @@ void playSound(Snd id) {
     // repeat=1, not 0: zero means loop forever in this API. stop_current=true
     // so a new event preempts the sound it follows -- that is what the tones
     // did when a key was held down, and it is also the only mode that cannot
-    // leave loop() waiting on a free channel.
-    if (M5.Speaker.playWav(e.buf, e.len, 1, -1, true)) return;
+    // leave loop() waiting on a free channel. Channel 0 explicitly rather than
+    // -1, so a clip never lands on the tone channel and inherits its discount;
+    // the cost is that a tone already sounding can overlap the clip it follows
+    // instead of being cut short by it, and those tones are 30-200ms.
+    if (M5.Speaker.playWav(e.buf, e.len, 1, 0, true)) return;
     // Refused (header it dislikes, no free channel). The event still has to be
     // audible, and a buffer that fails once must not be retried per keypress.
     Serial.printf("[snd] %s: speaker refused it\n", e.file);
     e.state = 2;
   }
-  M5.Speaker.tone(e.toneHz, e.toneMs);
+  M5.Speaker.tone(e.toneHz, e.toneMs, TONE_CHANNEL);
 }
