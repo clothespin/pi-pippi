@@ -151,7 +151,10 @@ const uint8_t MENU_N = 6;
 
 bool    settingsOpen = false;
 uint8_t settingsSel  = 0;
-const char* settingsItems[] = { "brightness", "sound", "bluetooth", "wifi", "led", "transcript", "clock rot", "ascii pet", "reset", "back" };
+// "character" cycles the installed GIF pack and the built-in drawn pets; the
+// NVS key behind it is still "species" (0xFF = the GIF), so an installed GIF can
+// be hidden by a stale index here even when [char] loaded it fine.
+const char* settingsItems[] = { "brightness", "sound", "bluetooth", "wifi", "led", "transcript", "clock rot", "character", "reset", "back" };
 const uint8_t SETTINGS_N = 10;
 
 bool    resetOpen = false;
@@ -684,8 +687,8 @@ void drawInfo() {
     ln("to approve from here.");
     y += 6;
     spr.setTextColor(p.textDim, p.bg);
-    ln("18 species. Settings");
-    ln("> ascii pet to cycle.");
+    ln("18 pets. Settings");
+    ln("> character to cycle.");
 
   } else if (infoPage == 1) {
     _infoHeader(p, y, BOARD_HAS_TOUCH ? "CONTROLS" : "BUTTONS", infoPage);
