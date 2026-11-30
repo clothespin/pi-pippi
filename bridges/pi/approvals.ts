@@ -11,9 +11,9 @@
  * so a walk-away session has a choke point.
  */
 
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
 export type ApprovalPolicy = "off" | "dangerous" | "all";
 
@@ -28,8 +28,22 @@ export interface GateDecision {
 }
 
 /** Shell patterns worth a human. Kept as regexes with a reason each. */
-export const DANGEROUS_BASH: Array<{ pattern: RegExp; risk: string }> = [
-  { pattern: /\brm\s+(-[a-z]*[rf][a-z]*\b|--recursive\b)/i, risk: "recursive delete" },
+export const DANGEROUS_BASH: Array<{
+  pattern: RegExp;
+  risk: string;
+  /**
+   * Look again at the actual arguments before believing the pattern. A pattern
+   * that matches too broadly ("any recursive delete") is only acceptable if the
+   * exemption is narrower than the match, so this answers "may this specific
+   * call proceed?" and must never widen what the pattern would have allowed.
+   */
+  exempt?: (command: string, root: string) => boolean;
+}> = [
+  {
+    pattern: /\brm\s+(-[a-z]*[rf][a-z]*\b|--recursive\b)/i,
+    risk: "recursive delete",
+    exempt: deletesOnlyScratch,
+  },
   { pattern: /\bsudo\b/i, risk: "privilege escalation" },
   { pattern: /\b(doas|pkexec)\b/i, risk: "privilege escalation" },
   { pattern: /\bdd\b[^|]*\bof=\/dev\//i, risk: "raw device write" },
@@ -117,6 +131,159 @@ function inside(root: string, abs: string): boolean {
  */
 const HOME_REF = /^~($|[\\/]|[^\\/]+[\\/])/;
 
+function strictlyInside(root: string, abs: string): boolean {
+  return inside(root, abs) && root !== abs;
+}
+
+/**
+ * May `rm -r…` be waved through? Only when every operand of every recursive rm
+ * in the command is a *child* of a scratch directory (never `/tmp` itself),
+ * owned by the user running the bridge, and not a symlink pointing out of
+ * scratch.
+ *
+ * The ownership test is what makes "it is in /tmp" mean something: /tmp is
+ * world-writable, so a directory there is not necessarily yours, and on a shared
+ * machine "scratch" is somebody else's data. `/tmp` itself is excluded because
+ * wiping it takes everyone else's scratch with it, however the top-level
+ * directory happens to be owned.
+ *
+ * Anything we cannot resolve stays gated, which is why the failure mode of every
+ * check here is `false`: an unquoted glob, a `$VAR` we would have to expand the
+ * way the shell does, a path that is a symlink to somewhere else, a platform
+ * without POSIX uids. `rm -rf` is the most valuable prompt on the device; it is
+ * allowed to be over-eager, not wrong.
+ */
+function deletesOnlyScratch(command: string, root: string): boolean {
+  let sawGatedRm = false;
+  for (const segment of command.split(SHELL_SEGMENT)) {
+    const argv = tokenize(segment);
+    // `FOO=bar rm -rf /tmp/x` still runs rm.
+    while (argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) argv.shift();
+    if (!argv.length || basename(argv[0]) !== "rm") continue; // `xargs rm`, `command rm`: still gated
+
+    const flags: string[] = [];
+    const operands: string[] = [];
+    let endOfFlags = false;
+    for (const arg of argv.slice(1)) {
+      if (!endOfFlags && arg === "--") endOfFlags = true;
+      else if (!endOfFlags && arg.startsWith("-") && arg !== "-") flags.push(arg);
+      else operands.push(arg);
+    }
+    const recursive = flags.some((f) => /-[a-zA-Z]*[rR]/.test(f) || f === "--recursive");
+    // The pattern fires on -f as readily as -r, so a force-delete of one scratch
+    // file is waved through on the same terms as a recursive one: refusing it
+    // while allowing `rm -rf` of the directory above it would be theatre. A rm
+    // with neither flag is not this pattern's business anywhere else either, so
+    // it decides nothing here -- `rm /tmp/a && rm -rf /tmp/b` is one delete and
+    // one no-op, not two things to fear.
+    if (!recursive && !flags.some((f) => /-[a-zA-Z]*[fF]/.test(f) || f === "--force")) continue;
+    sawGatedRm = true;
+    if (!operands.length) return false;
+    for (const operand of operands) if (!isOwnedScratchChild(operand, root)) return false;
+  }
+  return sawGatedRm;
+}
+
+/**
+ * Shell control operators: each side is its own command, with its own argv.
+ *
+ * Split before tokenizing, so this is not quote-aware: `rm -rf "/tmp/x|/etc/y"`
+ * is read as two segments. Only the reading where the quoted text is a filename
+ * containing a pipe -- which then does not exist, so the delete is a no-op -- and
+ * every real operand is still gated. A quote-aware splitter for one such filename
+ * is not worth the state machine.
+ */
+const SHELL_SEGMENT = /&&|\|\||[;\n|]/;
+
+/** Glob, expansion or escape we would have to resolve the way a shell does. */
+const SHELL_EXPANSION = /[$*?{}[\]`\\]/;
+
+/** Split one command into words, honouring quotes and backslash escapes. */
+function tokenize(line: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | "" = "";
+  let started = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i] as string;
+    if (quote) {
+      const next = line[i + 1];
+      if (ch === "\\" && quote === '"' && next !== undefined) {
+        current += next;
+        i++;
+      } else if (ch === quote) quote = "";
+      else current += ch;
+      continue;
+    }
+    const next = line[i + 1];
+    if (ch === "\\" && next !== undefined) {
+      current += next;
+      started = true;
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started) out.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += ch;
+      started = true;
+    }
+  }
+  if (started) out.push(current);
+  return out;
+}
+
+/**
+ * Location half of the scratch rule, with no I/O in it: a scratch *child*, never
+ * a scratch root. Asserted directly because on Linux every scratch root is
+ * root-owned, so the ownership test in isOwnedScratchChild happens to reject
+ * `rm -rf /tmp` and this rule looks redundant here. It is not redundant on
+ * macOS, where $TMPDIR is /var/folders/.../T and belongs to the user; there,
+ * this is the rule that stops a wipe of the whole temp tree.
+ */
+export function isScratchLocation(raw: string, root: string): boolean {
+  if (raw === "" || HOME_REF.test(raw) || SHELL_EXPANSION.test(raw)) return false;
+  const abs = resolve(root, raw);
+  return SCRATCH_DIRS.some((d) => strictlyInside(d, abs));
+}
+
+function isOwnedScratchChild(operand: string, root: string): boolean {
+  if (!isScratchLocation(operand, root)) return false;
+  const abs = resolve(root, operand);
+
+  // No POSIX ownership to check on this platform, so "yours" is unverifiable.
+  const uid = process.getuid?.();
+  if (uid === undefined) return false;
+
+  // ENOENT is the only failure allowed to mean "fine": a recursive delete of a
+  // path that is not there destroys nothing. Everything else fails closed -- a
+  // throwing gate breaks the tool call with something the device cannot render,
+  // and an over-eager prompt is the cheaper mistake. This is also what kept the
+  // first version of this function from working at all: `abs` was undefined,
+  // lstatSync threw, and a bare `catch { return true }` answered "go ahead" for
+  // every scratch path on the machine.
+  let owner: number;
+  try {
+    owner = lstatSync(abs).uid;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  if (owner !== uid) return false;
+
+  // Symlinks are the hole in "it is under /tmp": `rm -rf /tmp/link/` with a
+  // trailing slash traverses into whatever link points at. Checking only the
+  // operand is enough -- rm does not follow symlinks it meets while descending.
+  try {
+    const real = realpathSync(abs);
+    return SCRATCH_DIRS.some((d) => strictlyInside(d, real));
+  } catch {
+    return false; // dangling or unreadable: gated
+  }
+}
+
 /** The file a call targets, however that tool happens to spell the field. */
 function targetOf(input: Record<string, unknown>): string | undefined {
   return asString(input.path) ?? asString(input.file) ?? asString(input.filePath) ?? asString(input.filename);
@@ -138,6 +305,71 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/**
+ * Paths a patch body touches. apply_patch is not a pi tool -- it is here for
+ * hosts and MCP servers that bring their own -- so the two dialects in the wild
+ * are matched, and the field holding the body is found by shape rather than by
+ * name because that is the only thing we can rely on across hosts.
+ *
+ * Empty for write/edit calls, which name their file directly: a .diff file being
+ * written is not a patch being applied, and reading paths out of its contents
+ * would prompt for the paths it merely mentions.
+ */
+function patchTargets(input: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const value of Object.values(input)) {
+    if (typeof value !== "string" || !PATCH_BODY.test(value)) continue;
+    for (const line of value.split("\n")) {
+      // *** Add File: p / *** Update File: p / *** Delete File: p
+      const star = /^\*\*\*\s+(?:Add|Update|Delete)\s+File:?\s*(.+?)\s*$/.exec(line);
+      if (star?.[1]) {
+        out.push(unquote(star[1]));
+        continue;
+      }
+      // diff --git a/x b/x (the a/ path; a rename's destination is on the +++ line)
+      const git = /^diff --git a\/(.*?) b\/.*$/.exec(line);
+      if (git?.[1]) {
+        out.push(git[1]);
+        continue;
+      }
+      // --- a/p / +++ b/p, with the optional tab-separated timestamp git emits.
+      // "a/" and "b/" are stripped as a prefix, which misreads a real directory
+      // named a/ -- but the unstripped form differs only by a leading component,
+      // so both answers land on the same side of every boundary we care about.
+      const uni = /^(?:---|\+\+\+) (?!\/dev\/null)(?:[ab]\/)?(.+?)(?:\t.*)?$/.exec(line);
+      if (uni?.[1]) out.push(uni[1]);
+    }
+  }
+  return out;
+}
+
+/** A string that is a patch rather than prose: one of the headers above. */
+const PATCH_BODY = /^(?:\*\*\* (?:Add|Update|Delete) File|diff --git |--- a\/|\+\+\+ b\/|@@ -\d+)/m;
+
+function unquote(p: string): string {
+  const q = p[0];
+  return (q === '"' || q === "'") && p.endsWith(q) && p.length > 1 ? p.slice(1, -1) : p;
+}
+
+/**
+ * Why this path deserves an interrupt, or undefined to let it through. One copy
+ * of the rule for single-target tools and patch bodies alike, so the two can
+ * never drift apart: a patch that could write where `write` could not would make
+ * the gate a joke.
+ */
+function pathRisk(raw: string, root: string): string | undefined {
+  for (const pattern of SENSITIVE_PATHS) {
+    if (pattern.test(raw)) return "sensitive path";
+  }
+  // "~" is left unexpanded on purpose: expanding it means trusting the host
+  // environment, and $HOME is outside both the workspace and the scratch roots,
+  // so the answer is "gate" either way.
+  if (HOME_REF.test(raw)) return "outside workspace";
+  const abs = resolve(root, raw);
+  if (inside(root, abs) || SCRATCH_DIRS.some((d) => inside(d, abs))) return undefined;
+  return "outside workspace";
+}
+
 /** One-line preview of a tool call, sized for the device's hint field. */
 export function previewInput(toolName: string, input: Record<string, unknown>): string {
   const command = asString(input.command) ?? asString(input.cmd);
@@ -146,6 +378,13 @@ export function previewInput(toolName: string, input: Record<string, unknown>): 
   if (target) {
     const extra = asString(input.content) ?? asString(input.oldText) ?? asString(input.text);
     return extra ? `${target} — ${extra.slice(0, 60)}` : target;
+  }
+  // A patch: name the files it touches, since "Patch" plus 80 bytes of JSON body
+  // is not something a device prompt can be answered usefully from.
+  const targets = patchTargets(input);
+  if (targets.length) {
+    const shown = targets.slice(0, 2).join(", ");
+    return targets.length > 2 ? `${shown} +${targets.length - 2} more` : shown;
   }
   const json = JSON.stringify(input);
   return json === "{}" ? toolName : json.slice(0, 80);
@@ -165,27 +404,37 @@ export function classifyToolCall(
 
   if (toolName === "bash") {
     const command = asString(input.command) ?? asString(input.cmd) ?? "";
-    for (const { pattern, risk } of DANGEROUS_BASH) {
-      if (pattern.test(command)) return { gate: true, tool, hint, risk };
+    const root = resolve(options.cwd ?? process.cwd());
+    for (const { pattern, risk, exempt } of DANGEROUS_BASH) {
+      if (!pattern.test(command)) continue;
+      // An exemption may only ever un-gate, so a pattern whose matcher says
+      // "dangerous" and whose exemption says "actually, fine" is answered by the
+      // exemption -- and only when there is one to ask.
+      if (exempt?.(command, root)) continue;
+      return { gate: true, tool, hint, risk };
     }
     return { gate: false, tool, hint };
   }
 
-  // write / edit: gate sensitive files, and anything escaping the workspace.
-  const target = targetOf(input) ?? "";
-  for (const pattern of SENSITIVE_PATHS) {
-    if (pattern.test(target)) return { gate: true, tool, hint, risk: "sensitive path" };
-  }
   // ctx.cwd is whatever the session was started in and may be relative, so
   // normalize it before treating it as a boundary; a relative root makes
   // relative() answer against process.cwd() instead.
   const root = resolve(options.cwd ?? process.cwd());
-  // "~" is left unexpanded on purpose: expanding it means trusting the host
-  // environment, and $HOME is outside both the workspace and the scratch roots,
-  // so the answer is "gate" either way.
-  const abs = HOME_REF.test(target) ? null : resolve(root, target);
-  if (abs === null || !(inside(root, abs) || SCRATCH_DIRS.some((d) => inside(d, abs)))) {
-    return { gate: true, tool, hint, risk: "outside workspace" };
+
+  // write / edit: one named file.
+  const target = targetOf(input);
+  if (target !== undefined) {
+    const risk = pathRisk(target, root);
+    return risk ? { gate: true, tool, hint, risk } : { gate: false, tool, hint };
+  }
+
+  // No named file: the targets live in the patch body. An unparseable body stays
+  // ungated, as it was -- this gate is a deny-list, and inventing a target we
+  // cannot read would train nobody to trust it. A host that wants belt and
+  // braces sets approvals=all, which gates every call before any of this runs.
+  for (const path of patchTargets(input)) {
+    const risk = pathRisk(path, root);
+    if (risk) return { gate: true, tool, hint, risk };
   }
   return { gate: false, tool, hint };
 }

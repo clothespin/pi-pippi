@@ -81,17 +81,31 @@ pattern (recursive delete, `sudo`/`doas`/`pkexec`, `dd` to a raw device,
 `aws delete|terminate`, …) plus `write`/`edit`/`apply_patch` calls that touch
 a sensitive file (`.env`, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `.netrc`,
 `id_rsa`, `credentials`, shell rc files) or a path that resolves outside the
-workspace. Resolution is structural (`resolve(cwd, target)` plus a relative
-containing check), so `../other-repo/x.ts` gates the same as
-`/home/you/other-repo/x.ts`, and a sibling directory whose name merely starts
-with the workspace's name is not mistaken for a descendant. `/tmp`, `/var/tmp`
-and `os.tmpdir()` count as scratch space and never gate on location — though
-they still gate on the sensitive-file rules, because `/tmp/.env` is a secret
-file in a scratch directory. The lists live in `approvals.ts` and are meant to
-be edited; `apply_patch` bodies are not parsed for paths, so a patch is only
-gated by the tool-level rules.
+workspace. The lists live in `approvals.ts` and are meant to be edited.
 `all` gates every tool call; `off` disables the gate but keeps the pet
 animating.
+
+**Paths are resolved, not string-compared.** `resolve(cwd, target)` plus a
+structural containing check, so `../other-repo/x.ts` gates the same as
+`/home/you/other-repo/x.ts`, and a sibling whose name merely starts with the
+workspace's name is not mistaken for a descendant. `~` is never expanded. An
+`apply_patch` body is read for its targets too — both dialects (`*** Update
+File:`, and `--- a/`/`+++ b/`/`diff --git` headers) — under exactly the rules
+`write` uses, so a patch cannot reach where `write` could not, and its device
+prompt names the files instead of showing 80 bytes of body. A body we cannot
+parse stays ungated, as it always did: this is a deny-list, and inventing a
+target we cannot read is not how anybody learns to trust the prompt.
+
+**Scratch space is not "outside".** `/tmp`, `/var/tmp` and `os.tmpdir()` are
+throwaways; a write there never gates on location. Sensitive-file rules still
+apply, because `/tmp/.env` is a secret file in a scratch directory. Recursive
+deletes are exempt there too, but only when *every* operand of every `rm` in the
+command is a child of a scratch directory — never the scratch root itself —
+owned by the user running the bridge, and not a symlink pointing out of scratch.
+The ownership half is load-bearing: `/tmp` is world-writable, so what lives
+there is not necessarily yours. Glob and `$var` operands stay gated, because
+resolving them means behaving like a shell, and so does `sudo rm -rf`, which is
+no longer a plain `rm`. `rm -rf /tmp` always asks.
 
 When a call is gated you get **both** prompts at once: pi's confirm dialog in
 the terminal and `prompt:{id,tool,hint}` on the device. Whichever answers
