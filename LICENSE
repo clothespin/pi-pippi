@@ -9,5 +9,3 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ---
 
 The GIF assets in characters/bufo/ are from the community "bufo" emoji set (https://bufo.zone). They are third-party artwork redistributed for convenience and are not covered by the MIT license above; all rights remain with their original creators. See characters/bufo/README.md.
-
-The assets in characters/clippy/ -- both the GIF frames and the sounds/ WAVs, which are derived from the Microsoft Office 97 assistant and its Sounds directory -- are likewise third-party, are trademarked and property of Microsoft, and are not covered by the MIT license above. They are redistributed for convenience only; all rights remain with Microsoft. See characters/clippy/README.md.

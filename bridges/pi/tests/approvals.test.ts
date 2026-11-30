@@ -53,7 +53,7 @@ test("a sibling sharing the workspace's name prefix is outside", () => {
 });
 
 test("scratch directories are never gated", () => {
-  free("/tmp/clippy-preview/index.html");
+  free("/tmp/pack-preview/index.html");
   free("/tmp/x");
   free("/var/tmp/build/out.o");
   free(join(tmpdir(), "pi-scratch", "note.txt"));

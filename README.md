@@ -242,15 +242,28 @@ decision from this device · `approve` you allowed it · `deny` you refused it �
 opened · `arm` something destructive is awaiting a second press · `wipe` it was
 executed.
 
-`tools/prep_sounds.py <pack>` fills that folder from the Office 97 set and is
-not optional plumbing: it converts to the one format M5Unified's `playWav`
-accepts (uncompressed PCM, 8-16 bit) and checks every file against that
-library's own header rules before the pack is flashed. Two of the original
-Office files would simply have failed on the device: `reminder.wav` is IMA
-ADPCM, which `playWav` rejects outright, and the 16-bit ones carry a `LIST`
-block that moves the first sub-chunk out of place. It also loudness-normalises,
-because the shipped levels span about 20 dB and that is the difference between
-an inaudible cue and a wince at 3am.
+`tools/prep_sounds.py --map <map>.json <pack>` fills that folder, and it is not
+optional plumbing: it converts to the one format M5Unified's `playWav` accepts
+(uncompressed PCM, 8-16 bit) and checks every file against that library's own
+header rules before the pack is flashed, because the two ways stock sound files
+fail are both silent failures on the device -- ADPCM is rejected outright, and a
+`LIST`/`INFO` block sitting ahead of `data` moves the first sub-chunk out of the
+position `playWav` starts walking from. It also loudness-normalises, since any
+collection of found sounds spans tens of dB and that is the difference between an
+inaudible cue and a wince at 3am.
+
+Which recording answers to which event is a character's decision and not the
+tool's, so it ships no mapping of its own. You write the pairings as JSON and keep
+them next to whatever character they belong to:
+
+```json
+{ "src_dir": "/path/to/your/audio",
+  "sounds": { "prompt":  "doorbell.wav",
+              "approve": {"file": "ding.wav", "max_s": 1.2} } }
+```
+
+Anything you leave out is simply not themed, and a typo in an event name stops the
+build rather than quietly becoming a tone.
 
 Nothing is silent if a pack has no sounds, or has three, or a sound the device
 cannot load: each event falls back to the tone that board used before sounds
@@ -263,11 +276,10 @@ samples toward full scale to compensate buys you clipping instead of level -- an
 the fallback tones, which share the amp, arrive shouting. Change the constant, in
 steps of about 1.4x for every +6dB, and the whole set moves together.
 
-See `characters/bufo/` for a working example and `characters/clippy/` for one
-that carries all eight sounds as well.
+See `characters/bufo/` for a working example.
 
 If you're iterating on a character and would rather skip the BLE round-trip,
-`tools/flash_character.py -e m5stack-core2 characters/clippy` stages it into
+`tools/flash_character.py -e m5stack-core2 characters/bufo` stages it into
 `data/` and runs `pio run -t uploadfs` directly over USB. The `-e` is required
 while the project defines more than one board: a filesystem image carries no
 chip check, so the tool refuses to guess which one is on the cable.

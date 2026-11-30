@@ -1,26 +1,44 @@
 #!/usr/bin/env python3
 """
-Put the Office 97 sounds a character plays into its pack.
+Fill a character pack's sounds/ folder from a mapping file.
 
-Each sound is chosen for one meaning (a permission request arrived, the user
-refused it, ...), never for variety, and nothing here repeats on a timer. The
-firmware looks the files up by these names, so a character rethemes the whole
-device by dropping a different set in its sounds/ folder.
+The device asks for eight events by name (a permission request arrived, the user
+refused it, ...) and resolves each to sounds/<name>.wav -- see src/sounds.h. This
+tool is the other half: it re-encodes whatever recordings a character uses into
+the one format the device will accept, and checks every file against the
+library's own header rules before the pack is flashed.
 
-WAVs are re-encoded rather than copied, for three independent reasons:
-  * M5Unified's playWav() refuses anything but audiofmt==1 (uncompressed PCM,
-    8..16 bit, 1..2 channels). The original reminder.wav is IMA ADPCM, so the
-    sound the theme is named after would silently fail to play.
-  * The same check rejects a header whose first sub-chunk is not at byte 36, so
-    metadata (ffmpeg's LIST/INFO block) has to be off.
-  * Levels across the Office set span ~20 dB, which on a 1W speaker means some
-    events are inaudible and others winces; they are loudness-normalised to a
-    common level.
+It deliberately ships no mapping of its own. The names above are the firmware's
+contract; which recording answers to each one is a character's business, and the
+set of sounds anybody reaches for first is also somebody's trademark. So the pairings
+live in a JSON file next to the character that uses them:
+
+    {
+      "src_dir": "/path/to/your/audio",
+      "sounds": {
+        "prompt":  "doorbell.wav",
+        "approve": {"file": "ding.wav", "max_s": 1.2}
+      }
+    }
+
+Only names from the eight below are honoured, and anything absent from the pack is
+simply not themed: the firmware falls back to the tone that board used before
+sounds existed, so a half-filled map is a normal thing to ship.
 
 Usage:
-  python3 tools/prep_sounds.py characters/clippy
-  python3 tools/prep_sounds.py --src /mnt/iso/Sounds --only prompt,timeout characters/clippy
-  python3 tools/prep_sounds.py --list
+  python3 tools/prep_sounds.py --map mymap.json characters/bufo
+  python3 tools/prep_sounds.py --map mymap.json --src /other/audio --only prompt,timeout <pack>
+  python3 tools/prep_sounds.py --map mymap.json --list
+
+Why re-encoding is not optional:
+  * M5Unified's playWav() refuses anything but audiofmt==1 (uncompressed PCM,
+    8..16 bit, 1..2 channels). A great many stock system sounds are IMA ADPCM,
+    which would then fail on the device and not until it is worn.
+  * The same check rejects a header whose first sub-chunk is not at byte 36, so
+    metadata (ffmpeg's LIST/INFO block) has to go.
+  * Source levels in any collection of found sounds span tens of dB, which on a
+    small speaker means some events are inaudible and others are winces; they are
+    loudness-normalised to a common level.
 """
 import argparse
 import json
@@ -30,19 +48,21 @@ import sys
 import wave
 from pathlib import Path
 
-# logical name -> (source file, what it means on the device, max seconds)
-# The cap is a duration, not a size: an event sound that overruns the state
+# The eight events the firmware asks for, with what each one means on the device
+# and a ceiling on length. Names and order must match enum Snd (src/sounds.h);
+# the ceiling is a duration, not a size: an event sound that overruns the state
 # change it announces stops being a cue and becomes noise. Trailing silence is
-# trimmed first, so the cap only bites on genuinely long sources.
-SOUNDS = {
-    "prompt":  ("reminder.wav",  "a permission request arrived",            2.2),
-    "timeout": ("Whoosh.wav",    "a request went away unanswered",          1.0),
-    "approve": ("Chimes.wav",    "the user allowed it",                     1.5),
-    "deny":    ("Glass.wav",     "the user refused it",                     1.2),
-    "move":    ("Type.wav",      "selection moved, page turned",            0.5),
-    "apply":   ("Camera.wav",    "an action was taken, a panel opened",     1.0),
-    "arm":     ("CarBrake.wav",  "destructive action awaiting confirmation", 1.2),
-    "wipe":    ("Explode.wav",   "destructive action executed",             1.5),
+# trimmed first, so it only bites on genuinely long sources -- and a map may give
+# one sound its own max_s when a source needs more or less.
+EVENTS = {
+    "prompt":  ("a permission request arrived",               2.2),
+    "timeout": ("a request went away unanswered",             1.0),
+    "approve": ("the user allowed it",                        1.5),
+    "deny":    ("the user refused it",                        1.2),
+    "move":    ("selection moved, page turned",               0.5),
+    "apply":   ("an action was taken, a panel opened",        1.0),
+    "arm":     ("destructive action awaiting confirmation",   1.2),
+    "wipe":    ("destructive action executed",                1.5),
 }
 
 # Refused here, at pack time, because the device cannot argue with it later:
@@ -55,7 +75,7 @@ MAX_TOTAL = 220_000
 
 TARGET_RATE = 11025   # every original is 11025 or 22050; 8-bit at 11025 halves
                       # the two 16-bit sources with no loss worth the speaker
-LEVEL = "-16"         # LUFS, integrated; Office set spans ~20 dB as shipped
+LEVEL = "-16"         # LUFS, integrated; a found-sound set arrives all over the map
 
 
 def _probe(src: Path) -> dict:
@@ -119,7 +139,40 @@ def _check_canonical(dst: Path) -> None:
         raise SystemExit(f"{dst.name}: {len(raw):,} bytes over the {MAX_FILE:,} per-file cap")
 
 
-def prep(pack: Path, src_dir: Path, only: set[str] | None) -> None:
+def load_map(path: Path, src_override: str | None) -> tuple[Path, dict[str, tuple[str, float, str]]]:
+    """Read a character's event->recording file.
+
+    Unknown event names are an error rather than a warning: a typo in a map is
+    otherwise invisible, because the device simply never asks for a file that was
+    never written and the event plays as a tone forever.
+    """
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        sys.exit(f"no map at {path}")
+    except json.JSONDecodeError as e:
+        sys.exit(f"{path}: {e}")
+    src_dir = Path(src_override or raw.get("src_dir") or "")
+    if not str(src_dir):
+        sys.exit(f"{path}: no src_dir and no --src to use instead")
+    sounds = raw.get("sounds") or {}
+    out = {}
+    for event, spec in sounds.items():
+        if event not in EVENTS:
+            sys.exit(f"{path}: '{event}' is not one of the eight the device asks for "
+                     f"({', '.join(EVENTS)})")
+        meaning, cap = EVENTS[event]
+        if isinstance(spec, str):
+            spec = {"file": spec}
+        fname = spec.get("file")
+        if not fname:
+            sys.exit(f"{path}: '{event}' has no 'file'")
+        out[event] = (fname, float(spec.get("max_s", cap)), meaning)
+    return src_dir.resolve(), out
+
+
+def prep(pack: Path, mapping: dict[str, tuple[str, float, str]],
+         src_dir: Path, only: set[str] | None) -> None:
     if not (pack / "manifest.json").exists():
         sys.exit(f"no manifest.json in {pack} — is that a character pack?")
     out_dir = pack / "sounds"
@@ -130,9 +183,12 @@ def prep(pack: Path, src_dir: Path, only: set[str] | None) -> None:
     out_dir.mkdir()
 
     rows, total = [], 0
-    for name, (fname, meaning, cap) in SOUNDS.items():
+    for name in EVENTS:                       # firmware order, not the map's
+        if name not in mapping:
+            continue
         if only and name not in only:
             continue
+        fname, cap, meaning = mapping[name]
         src = src_dir / fname
         if not src.exists():
             print(f"  {name:<8} SKIP  no {fname} in {src_dir}", file=sys.stderr)
@@ -164,19 +220,28 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pack", nargs="?", help="character pack to write sounds/ into")
-    ap.add_argument("--src", default="/mnt/iso/Sounds", help="where the Office 97 WAVs live")
+    ap.add_argument("--map", required=False, dest="map_path",
+                    help="character's event->recording JSON (see this help text)")
+    ap.add_argument("--src", help="override the map's src_dir")
     ap.add_argument("--only", help="comma-separated subset of names to write")
     ap.add_argument("--list", action="store_true", help="show the map and exit")
     a = ap.parse_args()
+    if not a.map_path:
+        ap.error("--map is required: this tool ships no sound mapping of its own")
+    src_dir, mapping = load_map(Path(a.map_path).resolve(), a.src)
     if a.list:
-        for k, (f, m, c) in SOUNDS.items():
-            print(f"{k:<8} <- {f:<14} <= {c:.1f}s  {m}")
+        for name in EVENTS:
+            meaning, cap = EVENTS[name]
+            got = mapping.get(name)
+            print(f"{name:<8} <- {got[0] if got else '(not themed)':<18} "
+                  f"<= {(got[1] if got else cap):.1f}s  {meaning}")
+        print(f"src_dir: {src_dir}")
         return
     if not a.pack:
         ap.error("a pack directory is required (or --list)")
     if shutil.which("ffmpeg") is None:
         sys.exit("ffmpeg not found — it does the PCM conversion and normalisation")
-    prep(Path(a.pack).resolve(), Path(a.src).resolve(),
+    prep(Path(a.pack).resolve(), mapping, src_dir,
          set(a.only.split(",")) if a.only else None)
 
 

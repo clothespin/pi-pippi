@@ -1455,7 +1455,7 @@ void loop() {
   if (strcmp(tama.promptId, lastPromptId) != 0) {
     // A request left the screen. If the slot is now empty and this device never
     // answered it, it was taken on the desktop or abandoned: that is the moment
-    // the whoosh marks. Tested before lastPromptId and responseSent are
+    // the timeout cue marks. Tested before lastPromptId and responseSent are
     // overwritten, since after that there is nothing left to ask. Nothing of
     // the kind existed before -- promptArrivedMs only ever fed the stats line
     // and the quick-approval easter egg, so a request could only end silently.
