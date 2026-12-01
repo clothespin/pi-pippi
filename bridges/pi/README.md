@@ -217,6 +217,19 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   waiting for, showing "connecting" forever when the true answer is "I can't reach it".
   Enter restarts the budget from nothing, because the person pressing it has news the
   loop does not.
+* **A link we no longer own is let go, even when nothing dropped.** The keepalive is
+  the only moment a session looks at the world on a schedule, and this is the one thing
+  it cannot otherwise notice. A BlueZ connection belongs to the adapter, not to whoever
+  opened it -- measured, not theorized: with one window holding the link, a second
+  window's claim succeeded, the two sessions' replies arrived interleaved out of order,
+  and the first window never saw a disconnect. It kept reporting an attached pet,
+  writing snapshots to a device that had moved on, and queueing approval prompts that
+  would never be read on it. So each keepalive asks the board the same question a claim
+  would, and a newer stamp anywhere means this session closes the link it no longer owns
+  and says who has it. A *mask* is deliberately not a takeover: another window holding a
+  question is not holding the pet, and standing down for it would hand the buddy to
+  whoever asked first.
+
 * **An approval outranks the board, and masks it.** A tool call blocked on an answer is
   worth interrupting another window for, so it stamps the board and claims -- and then
   writes `$BOARD/APPROVAL`, which is not a stamp. A stamp says who the human left last;

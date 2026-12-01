@@ -922,9 +922,34 @@ export class BuddyBridge {
     this.transport.write(line);
   }
 
+  /**
+   * Look up, on a schedule, the one thing that is otherwise invisible from here:
+   * that this session no longer owns the buddy.
+   *
+   * A BlueZ link belongs to the adapter rather than to the process that opened it,
+   * which was measured, not theorized: with one window holding the link, a second
+   * window's claim connected, both sessions' replies arrived interleaved, and the
+   * first window never saw a disconnect -- it kept reporting an attached pet and
+   * writing snapshots to a device that had moved on, queueing approval prompts no
+   * one would ever read on it. When the link does drop, `claim_lost` already tells
+   * us. When it does not, this is the only way to find out, and the keepalive is
+   * the only moment we are guaranteed to be looking.
+   *
+   * Only a newer stamp means a takeover. A mask means another window is holding a
+   * question, which is nobody's business but the one asking it -- the pet is not
+   * changing hands, so neither do we.
+   */
+  private noticeIfTaken(): void {
+    if (!this.connected) return;
+    const verdict = this.board.check();
+    if (verdict.allowed || verdict.reason !== "stale") return;
+    this.handleDisplaced(verdict.beatenBy);
+  }
+
   private startTimers(): void {
     if (!this.keepalive) {
       this.keepalive = setInterval(() => {
+        this.noticeIfTaken();
         this.sendSnapshot(true);
       }, this.config.keepaliveMs);
       this.keepalive.unref?.();

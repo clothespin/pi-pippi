@@ -931,3 +931,69 @@ test("a session that cannot reach the buddy stops trying on every call", async (
   assert.ok(Date.now() - again < 30, `second attempt took ${Date.now() - again}ms`);
   assert.equal(transport.claims, 1, "the cooldown should have skipped the claim");
 });
+
+test("a buddy taken in another window is let go, though our link never dropped", async () => {
+  const transport = new HopTransport();
+  const ours = window();
+  const logs: string[] = [];
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+    onLog: (_level: string, message: string) => logs.push(message),
+  });
+  await bridge.start({
+    claimBoard: ours,
+    device: DEVICE,
+    keepaliveMs: 25,
+    approvalTimeoutMs: 50,
+    claimBudgetMs: 50,
+    minSnapshotGapMs: 0,
+    ...CHASE,
+  });
+  bridge.noteUserInput();
+  await settle();
+  assert.equal(bridge.connected, true);
+
+  // Enter in the other window. Ours stays up: measured on BlueZ, a second client's
+  // `Connect` succeeds while the first still holds the ACL, and the first window
+  // gets no disconnect at all. The board is the only thing that knows.
+  typedAgo(ours, 5);
+  window().touch();
+
+  await settle(120);
+  // Twice, in practice: standing down closes the transport, and the disconnect edge
+  // that follows is one this session asked for. What must not happen is a chase.
+  assert.ok(transport.closes >= 1, "holding a link we no longer own is not a state to stay in");
+  assert.equal(bridge.reclaiming, false, "letting go is not losing");
+  assert.equal(bridge.connected, false);
+  assert.equal(bridge.fought, true, "the status line has to say who has it");
+  assert.ok(
+    logs.some((m) => /another window/.test(m)),
+    `expected to be told which window took it, saw ${JSON.stringify(logs)}`,
+  );
+});
+
+
+test("another window holding a question is not holding our buddy", async () => {
+  const transport = new HopTransport();
+  const ours = window();
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  await bridge.start({
+    claimBoard: ours,
+    device: DEVICE,
+    keepaliveMs: 25,
+    approvalTimeoutMs: 50,
+    claimBudgetMs: 50,
+    minSnapshotGapMs: 0,
+    ...CHASE,
+  });
+  bridge.noteUserInput();
+  await settle();
+  assert.equal(bridge.connected, true);
+
+  // A mask says "somebody is waiting on a human", not "somebody owns the pet".
+  // Standing down for it would hand the buddy to whoever asked a question first,
+  // and the asking session would keep the answer it was already given.
+  window().touchMask();
+  await settle(120);
+  assert.equal(transport.closes, 0, "a question elsewhere is not a claim here");
+  assert.equal(bridge.connected, true);
+});
