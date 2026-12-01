@@ -356,6 +356,21 @@ inline void dataPoll(TamaState* out) {
     // ...but a phase does freeze badly here: with no bridge the model is not
     // reading or writing, so the light must not go on breathing it.
     out->phase      = PHASE_NONE;
+    // The transcript and a pending question freeze worse than a gauge does, because
+    // they are the two things that look like a conversation. Measured on a desk: the
+    // machine running the bridge was powered off, and the buddy went on showing
+    // yesterday's tool calls beside a permission request nobody was going to answer.
+    // `inPrompt` is `promptId[0] && !responseSent`, so a prompt that outlives its
+    // bridge holds the approval overlay up forever, keeps `inPrompt` true -- which is
+    // what holds the nap and the screen-off rule back -- and leaves a decision on the
+    // screen whose answer has nowhere to go. Nothing here keeps a copy of anything
+    // the bridge cannot resend: it resends the transcript on every snapshot.
+    //
+    // lineGen moves once, on the transition. Bumping it every poll would reset the
+    // pane's scroll and call wake() thirty times a minute, which is how a screen
+    // that is supposed to darken on an idle desk never darkens.
+    if (out->nLines != 0) { out->nLines = 0; out->lineGen++; }
+    out->promptId[0] = 0; out->promptTool[0] = 0; out->promptHint[0] = 0; out->promptTag[0] = 0;
     strncpy(out->msg, "No Pi connected", sizeof(out->msg)-1);
     out->msg[sizeof(out->msg)-1]=0;
   }

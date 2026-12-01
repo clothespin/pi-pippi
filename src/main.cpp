@@ -588,7 +588,15 @@ static void drawClock() {
 }
 
 PersonaState derive(const TamaState& s) {
-  if (!s.connected)            return P_IDLE;
+  // Nobody to be busy for is not the same as nothing to do, and drawing it the same
+  // way was the complaint: after the machine running the bridge was shut down, the
+  // buddy sat in the same idle it wears when it is attached and bored, so the one
+  // state a person can act on was indistinguishable from the one they cannot. This
+  // is `dataConnected()`, which is thirty seconds of silence -- the bridge keeps a
+  // live link fed every ten seconds, so silence that long is the link being gone,
+  // not the bridge being quiet. Sleeping is the pet saying what the pane says in
+  // words, and it is the only cue available on a panel showing nothing else.
+  if (!s.connected)            return P_SLEEP;
   if (s.sessionsWaiting > 0)   return P_ATTENTION;
   if (s.recentlyCompleted)     return P_CELEBRATE;
   if (s.sessionsRunning >= 3)  return P_BUSY;
