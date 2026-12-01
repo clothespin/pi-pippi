@@ -344,6 +344,14 @@ export class BuddyBridge {
   private everLinkUp = false;
   private claimFailedAt = 0;
   private claimInFlight?: Promise<void>;
+  /**
+   * One approval-driven claim at a time. pi runs the gated tool calls of a single
+   * assistant turn concurrently, so `requestApproval` can be entered five times in
+   * one tick, and each entry used to reach for the radio on its own.
+   */
+  private approvalClaim?: Promise<void>;
+  /** The claim failure already told the human about, so one wall is said once. */
+  private lastClaimError = "";
   /** Non-null between an unasked-for link drop and either getting it back or giving up. */
   private reclaim?: { deadline: number; delay: number; startedAt: number };
   private reclaimTimer?: ReturnType<typeof setTimeout>;
@@ -568,7 +576,14 @@ export class BuddyBridge {
     if (!this.enabled || !this.sessionOpen) return;
     if (!this.config.device || this.config.device === "") return;
     await this.transport.claim(this.config.device).catch((error) => {
-      this.events.onLog?.("error", `connect failed: ${errorMessage(error)}`);
+      // One failure, one message. A buddy that is asleep, out of range, or behind a
+      // wedged BlueZ fails the same way every time, and a session doing work starts a
+      // fresh attempt every few seconds -- so the same fact would arrive as a wall of
+      // lines and bury the terminal it was meant to inform.
+      const message = errorMessage(error);
+      if (message === this.lastClaimError) return;
+      this.lastClaimError = message;
+      this.events.onLog?.("error", `connect failed: ${message}`);
     });
   }
 
@@ -940,6 +955,7 @@ export class BuddyBridge {
       this.linkUp = true;
       this.everLinkUp = true;
       this.claimFailedAt = 0;
+      this.lastClaimError = "";
       this.displaced = false;
       this.noteReclaimed();
       // One-shot on connect: time sync then owner (REFERENCE.md).
@@ -1231,8 +1247,19 @@ export class BuddyBridge {
     return this.queueApproval(request);
   }
 
-  private async claimForApproval(humanInitiated = false): Promise<void> {
-    if (this.claimFailedAt !== 0 && Date.now() - this.claimFailedAt < CLAIM_COOLDOWN_MS) return;
+  private claimForApproval(humanInitiated = false): Promise<void> {
+    if (this.claimFailedAt !== 0 && Date.now() - this.claimFailedAt < CLAIM_COOLDOWN_MS) return Promise.resolve();
+    // Shared, not per call. Five gated tool calls in one turn are one trip to the
+    // radio: without this each of them put a `Disconnect` on the bus, started its own
+    // dial, and had that dial taken away by the next one -- five disconnects and four
+    // logged failures for what is one attempt to ask one question.
+    this.approvalClaim ??= this.acquireApprovalClaim(humanInitiated).finally(() => {
+      this.approvalClaim = undefined;
+    });
+    return this.approvalClaim;
+  }
+
+  private async acquireApprovalClaim(humanInitiated: boolean): Promise<void> {
     // An approval does not go through the board's ranking, and it is worth being exact
     // about why: the other window is not asking anything, this one has a tool call
     // parked on an answer that has to be given where a human can see it, and losing

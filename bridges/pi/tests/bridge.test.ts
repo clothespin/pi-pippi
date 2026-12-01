@@ -240,6 +240,54 @@ test("permission prompt: device approval resolves the request", async () => {
   await bridge.stop();
 });
 
+/**
+ * The storm this reproduces: pi runs the gated tool calls of one assistant turn
+ * concurrently, so `requestApproval` is entered several times at once. Each entry
+ * used to start its own claim -- several `Device1.Disconnect`s at the device and
+ * several claims tearing each other down, each logging a failure of its own. In a
+ * terminal that is a wall of connect/disconnect lines, which is what the user saw.
+ */
+test("several approvals in one turn are one claim, and a dead radio says so once", async () => {
+  class RadioThatNeverAnswers extends FakeTransport {
+    override async claim(): Promise<void> {
+      this.claims++;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new Error("no link");
+    }
+  }
+  const transport = new RadioThatNeverAnswers();
+  const logs: string[] = [];
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+    onLog: (_level, message) => logs.push(message),
+  });
+  await bridge.start({
+    owner: "Test",
+    device: "FA:KE",
+    minSnapshotGapMs: 0,
+    keepaliveMs: 60_000,
+    statusPollMs: 60_000,
+    approvals: "all",
+    approvalTimeoutMs: 5_000,
+    // The claim never lands, so the budget is what ends each attempt.
+    claimBudgetMs: 60,
+    reclaimMs: 0,
+  });
+
+  const outcomes = await Promise.all(
+    Array.from({ length: 5 }, () => bridge.requestApproval({ tool: "Bash", hint: "ls" })),
+  );
+  // Nobody was asked, so every one of them falls back to the terminal -- that is the
+  // designed answer. What must not happen is five attempts at the radio to get there.
+  assert.deepEqual(new Set(outcomes), new Set(["unavailable"]), "all five fall back to the terminal");
+  assert.equal(transport.claims, 1, "five approvals in one turn are one claim, not five");
+  assert.equal(
+    logs.filter((line) => line.includes("connect failed")).length,
+    1,
+    `one failure is one message: ${JSON.stringify(logs)}`,
+  );
+  await bridge.stop();
+});
+
 test("a pending prompt carries this session's tag", async () => {
   const { bridge, transport, start } = makeBridge({ tag: "m5sta" });
   await start();

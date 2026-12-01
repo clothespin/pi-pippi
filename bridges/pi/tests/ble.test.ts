@@ -239,6 +239,12 @@ class FakeBluez implements BleBus {
   }
 
   private property(name: string, path: string): unknown {
+    // BlueZ answers `Connected` on a device path, and the transport now asks before it
+    // disconnects anybody -- a fake that said nothing about it would hide that decision.
+    if (name === "Connected") {
+      const device = this.deviceFor(path);
+      return device ? device.connected : undefined;
+    }
     if (name !== "MTU") return undefined;
     // MTU is per characteristic, and the transport reads it off the TX char.
     for (const device of this.devices.values()) {
@@ -585,6 +591,24 @@ test("claiming disconnects whoever holds the link before reconnecting", async ()
   assert.ok(order.indexOf("Disconnect") >= 0, "a claim has to release the rival's link first");
   assert.ok(order.indexOf("Disconnect") < order.indexOf("Connect"), "release, then take");
   assert.equal(transport.state.connected, true);
+});
+
+test("a buddy that holds no link is not hung up on to claim it", async () => {
+  // The storm's other half: a session whose buddy is unreachable issues a claim on every
+  // gated tool call, and every claim used to begin with a `Disconnect` for a device that
+  // was connected to nobody. BlueZ says so for one property read.
+  const { bus, transport } = harness([{ address: ADDRESS, name: "Pi-99FE", connected: false }]);
+  await transport.claim(ADDRESS);
+  assert.equal(
+    bus.calls.filter((call) => call.endsWith("Device1.Disconnect")).length,
+    0,
+    "nothing was connected, so there was nothing to release",
+  );
+  assert.ok(
+    bus.calls.some((call) => call.endsWith("Device1.Connect")),
+    "the claim itself still goes ahead",
+  );
+  await transport.close();
 });
 
 test("scan returns only buddies, by service UUID", async () => {

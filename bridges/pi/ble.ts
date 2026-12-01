@@ -62,6 +62,8 @@ const OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager";
 const DEFAULT_MTU = 23;
 /** The floor every BLE stack must answer, so a chunk this size always fits. */
 const MIN_ATT_PAYLOAD = 20;
+/** A link shorter than this never really worked, so the dial after it backs off. */
+const FAST_DROP_MS = 2_000;
 /** A device that talks without ever finishing a line is broken; stop buffering. */
 const MAX_RX_BUFFER = 4096;
 
@@ -273,6 +275,9 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private stopLink: (() => void) | undefined;
   /** Set when the bus, not the radio, is what ended the last link. */
   private busGone = false;
+  /** Consecutive failed dial attempts, which is what the next wait is drawn from. */
+  private dialFails = 0;
+  private linkUpAt = 0;
   private closing = false;
   private started?: Promise<void>;
   /**
@@ -494,7 +499,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       const peer = await this.findPeer(target);
       if (!peer) {
         this.fail(`no BlueZ device for ${target}; run /buddy scan`);
-        await delay(1000);
+        await delay(this.nextDialDelay());
         return "dropped";
       }
       this.peer = peer;
@@ -506,7 +511,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       const chars = await this.findCharacteristics(peer.path);
       if (!chars.tx || !chars.rx) {
         this.fail(`${peer.address} has no Nordic UART service`);
-        await delay(1000);
+        await delay(this.nextDialDelay());
         return "dropped";
       }
       this.txChar = chars.tx;
@@ -523,6 +528,8 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       // 200-byte command is ten ATT round trips at 20 bytes and one at 514.
       const mtu = await this.property<number>(CHAR_IFACE, "MTU", chars.tx).catch(() => DEFAULT_MTU);
       this.setAttPayload(mtu);
+      this.dialFails = 0;
+      this.linkUpAt = Date.now();
       this.setState({
         connected: true,
         address: peer.address,
@@ -534,13 +541,28 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       this.framer.reset();
       if (dropped === "stopped") return this.busGone ? "bus" : "stopped";
       this.setState({ connected: false, address: peer.address });
+      // A link that died the moment it came up is a failure, not a fresh start: without
+      // this, a device that accepts a connection and hangs up again at once yields one
+      // connect and one disconnect as fast as BlueZ will answer, forever.
+      if (Date.now() - this.linkUpAt < FAST_DROP_MS) await delay(this.nextDialDelay());
       return "dropped";
     } catch (error) {
       if (this.closing) return "stopped";
       this.setState({ connected: false, address: target, error: describe(error) });
-      await delay(1000);
+      await delay(this.nextDialDelay());
       return "dropped";
     }
+  }
+
+  /**
+   * How long before the next dial. A buddy that is asleep or gone fails the same way
+   * forever, and a fixed one-second retry is a permanent one-hertz conversation with
+   * BlueZ that never thins out; doubling to a ceiling keeps the first tries responsive
+   * (a buddy that was reset is back within seconds) and makes the hundredth cheap.
+   */
+  private nextDialDelay(): number {
+    this.dialFails++;
+    return Math.min(1_000 * 2 ** Math.min(this.dialFails - 1, 4), 15_000);
   }
 
   /** Resolves when the link goes, or when the loop is told to stop. */
@@ -678,6 +700,12 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private async releaseLink(target: string): Promise<void> {
     if (!ADDRESS.test(target.toUpperCase())) return;
     const path = devicePath(target.toUpperCase());
+    // Ask before hanging anybody up. Every claim used to put a `Disconnect` on the bus,
+    // and a session whose buddy is unreachable issues a claim on every gated tool call,
+    // so BlueZ and the device saw a connect/disconnect storm of exactly the kind this
+    // bridge exists to prevent. A device that reports no link has none to take over.
+    const held = await this.property<boolean>(DEVICE_IFACE, "Connected", path).catch(() => undefined);
+    if (held === false) return;
     await this.bus
       .call({ destination: "org.bluez", path, interface: DEVICE_IFACE, member: "Disconnect" })
       .then(() => this.log("info", `released ${target}`))

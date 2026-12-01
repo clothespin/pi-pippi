@@ -131,6 +131,16 @@ back to pi's confirm dialog in that session's terminal, which is still ours.
 Only when there is no terminal to ask in either (headless `pi -p`, no `--mode`
 UI) does the call go through, with a warning, rather than deadlock pi.
 
+**One gated turn is one claim, and one failure is one message.** pi runs the tool
+calls of an assistant turn concurrently, so five gated calls arrive at once and each
+one wants the buddy; they now share a single claim. They used not to, and the result
+was a wall of connect and disconnect lines in the terminal: five `Disconnect`s at a
+device that was connected to nobody, five dials each torn down by the next, and a
+failure logged for every teardown. Same on the radio side -- a claim checks whether
+BlueZ thinks the device is connected before hanging anybody up, and a dial that fails
+backs off (1s to 15s) instead of asking the adapter once a second forever, because a
+buddy that is off will stay off through all of them.
+
 ### Multiple pi sessions
 
 One buddy, many pi windows, no daemon and no lock file. **The pet belongs to
