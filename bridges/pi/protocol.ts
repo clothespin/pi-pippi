@@ -2,20 +2,23 @@
  * Buddy wire protocol: constants, payload types, and encoders that respect
  * the *device-side* buffer budgets.
  *
- * The budgets below are not style preferences. They come from the firmware:
+ * The budgets below are not style preferences. They come from the firmware, and
+ * they are named by symbol rather than by line number: line numbers move whenever
+ * a comment grows, and a stale one is worse than none.
  *
- *   src/data.h:14   char msg[24]              -> 23 UTF-8 bytes + NUL
- *   src/data.h:16   char lines[8][92]         -> 8 entries, 91 bytes each
- *   src/data.h:19   char promptId[40]         -> 39 bytes
- *   src/data.h:20   char promptTool[20]       -> 19 bytes
- *   src/data.h:21   char promptHint[44]       -> 43 bytes
- *   src/data.h:27   char promptTag[8]         -> 7 bytes, ASCII
- *   src/data.h:145  _LineBuf<1024>            -> a longer line is truncated
+ *   data.h  TamaState::msg[24]        -> 23 UTF-8 bytes + NUL
+ *   data.h  TamaState::TRANSCRIPT_MAX = 12 -> at most 12 entries, 91 bytes each,
+ *                                        which is how far back the device's pane scrolls
+ *   data.h  TamaState::promptId[40]   -> 39 bytes
+ *   data.h  TamaState::promptTool[20] -> 19 bytes
+ *   data.h  TamaState::promptHint[44] -> 43 bytes
+ *   data.h  TamaState::promptTag[8]   -> 7 bytes, ASCII
+ *   data.h  _LineBuf<1024>            -> a longer line is truncated
  *                                                by the device and the
  *                                                truncated JSON fails to
  *                                                parse, so it is dropped
- *   src/ble_bridge.cpp:20  RX_CAP = 2048      -> the BLE ring holds ~2 lines;
- *                                                flooding it drops bytes
+ *   ble_bridge.cpp  RX_CAP = 2048     -> the BLE ring holds ~2 lines;
+ *                                        flooding it drops bytes
  *
  * Everything this bridge sends goes through encodeLine(), which refuses to
  * emit a line the device cannot parse.
@@ -32,7 +35,7 @@ export const MAX_LINE_BYTES = 1000;
 export const MAX_TURN_BYTES = 4096;
 
 export const MAX_MSG_BYTES = 23;
-export const MAX_ENTRIES = 8;
+export const MAX_ENTRIES = 12;
 export const MAX_ENTRY_BYTES = 91;
 export const MAX_PROMPT_ID_BYTES = 39;
 export const MAX_PROMPT_TOOL_BYTES = 19;

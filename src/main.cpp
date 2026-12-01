@@ -52,6 +52,11 @@ uint8_t infoPage = 0;
 uint8_t petPage = 0;
 const uint8_t PET_PAGES = 2;
 uint8_t msgScroll = 0;
+// How far back the pane will actually go, set by drawHUD() from the rows it had
+// to work with. The button handler needs it to tell "one more row of history" from
+// "pressing against the end of it", which is the difference between a scroll that
+// wraps to the newest line and one that silently stops.
+uint8_t hudMaxBack = 0;
 uint16_t lastLineGen = 0;
 char     lastPromptId[40] = "";
 uint32_t lastInteractMs = 0;
@@ -1262,10 +1267,14 @@ void drawPet() {
 void drawHUD() {
   if (tama.promptId[0]) { drawApproval(); return; }
   const Palette& p = characterPalette();
-  // WIDTH is the wrap width in 6px glyphs, so the wide panel reads twice the
-  // transcript per line; the row buffer is sized from the same constant.
-  const int SHOW = 3, LH = 8, WIDTH = TEXT_COLS;
-  const int AREA = SHOW * LH + 4;
+  // The pet lives in the upper HOME_H and nothing else is drawn under it, so the
+  // transcript takes the rest of the panel -- twelve rows on either supported
+  // board -- instead of the three it used to claim, with a black band between the
+  // pet and its own news. WIDTH is the wrap width in 6px glyphs, so the wide panel
+  // reads twice the transcript per line.
+  const int PAD = 4, LH = HUD_LH, WIDTH = TEXT_COLS;
+  const int SHOW = (H - HOME_H - PAD) / LH;
+  const int AREA = SHOW * LH + PAD;
   spr.fillRect(0, H - AREA, W, AREA, p.bg);
   spr.setTextSize(1);
 
@@ -1275,36 +1284,44 @@ void drawHUD() {
     spr.setTextColor(p.text, p.bg);
     spr.setCursor(4, H - LH - 2);
     spr.print(tama.msg);
+    hudMaxBack = 0;
     return;
   }
 
-  // Wrap all transcript lines into a flat display buffer. Track which
-  // transcript index each display row came from, so we can dim older ones.
-  static char disp[32][TEXT_ROW_W];
-  static uint8_t srcOf[32];
+  // Wrap the transcript into display rows, keeping the order it arrived in, which
+  // is newest first. So row 0 is the newest thing the pet knows, and the rows a
+  // transcript too long for the buffer has to give up are the oldest ones -- filling
+  // from this end is what makes that true.
+  static char disp[HUD_ROWS][TEXT_ROW_W];
+  static uint8_t srcOf[HUD_ROWS];
   uint8_t nDisp = 0;
-  for (uint8_t i = 0; i < tama.nLines && nDisp < 32; i++) {
-    uint8_t got = wrapInto(tama.lines[i], &disp[nDisp], 32 - nDisp, WIDTH);
+  for (uint8_t i = 0; i < tama.nLines && nDisp < HUD_ROWS; i++) {
+    uint8_t got = wrapInto(tama.lines[i], &disp[nDisp], HUD_ROWS - nDisp, WIDTH);
     for (uint8_t j = 0; j < got; j++) srcOf[nDisp + j] = i;
     nDisp += got;
   }
 
-  uint8_t maxBack = (nDisp > SHOW) ? (nDisp - SHOW) : 0;
-  if (msgScroll > maxBack) msgScroll = maxBack;
+  int maxBack = ((int)nDisp > SHOW) ? ((int)nDisp - SHOW) : 0;
+  if ((int)msgScroll > maxBack) msgScroll = (uint8_t)maxBack;
+  hudMaxBack = (uint8_t)maxBack;
 
-  int end = (int)nDisp - msgScroll;
-  int start = end - SHOW; if (start < 0) start = 0;
-  uint8_t newest = tama.nLines - 1;
-  for (int i = 0; start + i < end; i++) {
-    uint8_t row = start + i;
-    bool fresh = (srcOf[row] == newest) && (msgScroll == 0);
+  // Row 0 goes at the bottom and the older ones climb from it, because that is what
+  // the `-N` in the corner promises: the newest line is the one already here, and a
+  // press reads further back. `srcOf[row] == 0` is the line that just arrived, so it
+  // is the one drawn bright; everything above it has been read before.
+  for (int i = 0; i < SHOW; i++) {
+    uint8_t row = (uint8_t)(msgScroll + i);
+    if (row >= nDisp) break;
+    bool fresh = (srcOf[row] == 0) && (msgScroll == 0);
     spr.setTextColor(fresh ? p.text : p.textDim, p.bg);
-    spr.setCursor(4, H - AREA + 2 + i * LH);
+    spr.setCursor(4, H - PAD - LH - i * LH);
     spr.print(disp[row]);
   }
   if (msgScroll > 0) {
+    // Top of the pane, where "there is more above this" belongs; the bottom row is
+    // the one being read and has nothing to say about it.
     spr.setTextColor(p.body, p.bg);
-    spr.setCursor(W - 18, H - LH - 2);
+    spr.setCursor(W - 18, H - AREA + 2);
     spr.printf("-%u", msgScroll);
   }
 }
@@ -1375,7 +1392,7 @@ static void doAct(bool inPrompt) {
     applyDisplayMode();
   } else {
     playSound(Snd::Apply);
-    msgScroll = (msgScroll >= 30) ? 0 : msgScroll + 1;
+    msgScroll = (msgScroll >= hudMaxBack) ? 0 : msgScroll + 1;
   }
 }
 

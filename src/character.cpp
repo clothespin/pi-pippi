@@ -1,4 +1,5 @@
 #include "character.h"
+#include "board.h"   // HOME_H: the band this art is centered in, shared with the transcript under it
 #include <M5Unified.h>
 #include <LittleFS.h>
 #include <AnimatedGIF.h>
@@ -39,7 +40,8 @@ static File        gifFile;
 static int         gifX = 0, gifY = 0, gifW = 0, gifH = 0;
 // Peek mode pins the GIF bottom to the info-panel top (y=70) so the pet
 // sits on the panel edge regardless of canvas height. Home mode centers
-// in the upper 140px. No padding assumed in the source art.
+// in HOME_H, which is also the line the transcript under it starts at.
+// No padding assumed in the source art.
 static const int   PEEK_TOP = 70;
 static bool        peekMode = false;
 // Draw target — defaults to the sprite; characterRenderTo() retargets to
@@ -51,7 +53,7 @@ static void gifPlace() {
   int outW = peekMode ? gifW / 2 : gifW;
   int outH = peekMode ? gifH / 2 : gifH;
   gifX = (spr.width() - outW) / 2;
-  gifY = peekMode ? (PEEK_TOP - outH) / 2 : (140 - outH) / 2;
+  gifY = peekMode ? (PEEK_TOP - outH) / 2 : (HOME_H - outH) / 2;
 }
 static uint32_t    nextFrameAt = 0;
 static uint32_t    animPauseUntil = 0;

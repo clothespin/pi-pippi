@@ -10,6 +10,7 @@ import { test } from "node:test";
 
 import { askWithDeadline, BuddyBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
 import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
+import { MAX_ENTRIES } from "../protocol.ts";
 
 class FakeTransport implements BridgeTransport {
   readonly kind = "fake";
@@ -165,11 +166,12 @@ test("aborted runs are not a celebration", async () => {
 test("transcript entries are newest-first and capped", () => {
   const { bridge, start } = makeBridge();
   return start().then(async () => {
-    for (let i = 0; i < 12; i++) bridge.noteToolStart(`id${i}`, "bash", `echo ${i}`);
+    for (let i = 0; i < 16; i++) bridge.noteToolStart(`id${i}`, "bash", `echo ${i}`);
     const snapshot = bridge.buildSnapshot();
-    assert.equal(snapshot.entries.length, 8);
-    assert.match(snapshot.entries[0], /bash echo 11/);
-    assert.match(snapshot.entries[7], /bash echo 4/);
+    assert.equal(snapshot.entries.length, MAX_ENTRIES);
+    assert.match(snapshot.entries[0], /bash echo 15/);
+    assert.match(snapshot.entries[MAX_ENTRIES - 1], /bash echo/);
+    assert.doesNotMatch(snapshot.entries.join("|"), /echo 3\b/, "the oldest lines are the ones dropped");
     await bridge.stop();
   });
 });

@@ -81,7 +81,7 @@ test("clampSnapshot respects every device field budget", () => {
     prompt: { id: "i".repeat(100), tool: "t".repeat(100), hint: "h".repeat(400) },
   });
   assert.equal(byteLength(clamped.msg), MAX_MSG_BYTES);
-  assert.equal(clamped.entries.length, 8);
+  assert.equal(clamped.entries.length, MAX_ENTRIES);
   for (const entry of clamped.entries) assert.ok(byteLength(entry) <= MAX_ENTRY_BYTES);
   assert.equal(byteLength(clamped.prompt!.id), MAX_PROMPT_ID_BYTES);
   assert.equal(byteLength(clamped.prompt!.tool), MAX_PROMPT_TOOL_BYTES);
@@ -122,9 +122,20 @@ test("a worst-case snapshot still fits one BLE notification", () => {
   });
   assert.ok(byteLength(line) <= MAX_LINE_BYTES, `line is ${byteLength(line)} bytes`);
   const parsed = JSON.parse(line) as { entries: unknown[]; prompt: { hint: string } };
-  // Entry count is clamped to 8 first; if the worst case still does not fit,
-  // trailing entries are dropped rather than emitting an unparsable line.
+  // Entry count is clamped to the device's TRANSCRIPT_MAX first; if the worst case still
+  // does not fit, trailing entries are dropped rather than emitting an unparsable
+  // line -- and "trailing" is load-bearing, because entries are newest first, so
+  // what the pane loses is the oldest thing the pet knew and never the news.
   assert.ok(parsed.entries.length > 0 && parsed.entries.length <= MAX_ENTRIES);
+  const survivors = parsed.entries as string[];
+  assert.match(survivors[0], /^entry 0 /, "the newest entry is the last one dropped");
+  for (let i = 1; i < survivors.length; i++) {
+    assert.ok(
+      Number(survivors[i].match(/^entry (\d+) /)?.[1]) ===
+        Number(survivors[i - 1].match(/^entry (\d+) /)?.[1]) + 1,
+      "what survives is the newest run of entries, in order",
+    );
+  }
   assert.ok(byteLength(parsed.prompt.hint) <= MAX_PROMPT_HINT_BYTES);
 });
 
@@ -213,6 +224,17 @@ test("a tag cannot push a snapshot past the device line budget", () => {
   });
   assert.ok(byteLength(line) <= MAX_LINE_BYTES, `line was ${byteLength(line)} bytes`);
   assert.ok(JSON.parse(line).prompt.tag);
+});
+
+test("a full pane of ordinary entries reaches the device whole", () => {
+  // The point of raising the entry count is scrollback in the pane, which only
+  // happens if twelve lines actually arrive. Entries are `HH:MM ` plus the tool and
+  // its argument, which is what this measures: nothing arrives clipped, and the
+  // count is not quietly reduced to fit by the encoder.
+  const entries = Array.from({ length: MAX_ENTRIES }, (_, i) => `14:0${i} bash ls -la src/${"ab".repeat(6)}`);
+  const line = encodeSnapshot({ ...base, entries });
+  assert.ok(byteLength(line) <= MAX_LINE_BYTES, `line is ${byteLength(line)} bytes`);
+  assert.deepEqual((JSON.parse(line) as { entries: string[] }).entries, entries);
 });
 
 // --- throughput rows: prefill / decode --------------------------------------

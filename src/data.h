@@ -70,7 +70,18 @@ struct TamaState {
   uint32_t lastUpdated;
   char     msg[24];
   bool     connected;
-  char     lines[8][92];
+  // Transcript for the home screen's pane, in the wire's order: index 0 is the
+  // newest line (REFERENCE.md "entries"). TRANSCRIPT_MAX is how far back the pane
+  // can be scrolled; what fits on screen at a time is a layout question (drawHUD),
+  // and when the wrapped lines overflow the display buffer it is the oldest rows
+  // that go. 92 bytes per line because the bridge truncates to 80 plus a "HH:MM "
+  // stamp and a NUL, and a longer line is the protocol's problem, not the copy's.
+  //
+  // The name is spelled out because a short one is not available: `LINE_MAX` is a
+  // numeric macro somewhere in the Arduino/M5 include closure, so declaring it here
+  // reads as `static const uint8_t 40 = 12;` to the compiler.
+  static const uint8_t TRANSCRIPT_MAX = 12;
+  char     lines[TRANSCRIPT_MAX][92];
   uint8_t  nLines;
   uint16_t lineGen;          // bumps when lines change — lets UI reset scroll
   char     promptId[40];     // pending permission request ID; empty = no prompt
@@ -243,14 +254,24 @@ static void _applyJson(const char* line, TamaState* out) {
   if (m) { strncpy(out->msg, m, sizeof(out->msg)-1); out->msg[sizeof(out->msg)-1]=0; }
   JsonArray la = doc["entries"];
   if (!la.isNull()) {
+    // The line that was newest before this snapshot, kept so the newest one after
+    // it can be compared against. Entries arrive newest first, so that is lines[0].
+    // What this must NOT do is compare a transcript line to `msg`: the two are
+    // never equal -- entries carry a "HH:MM " stamp and msg does not -- so the
+    // comparison came out true on every snapshot, and a keepalive every ten seconds
+    // meant the transcript claimed to have changed forever, resetting the pane's
+    // scroll back to the newest line under whoever was reading it.
+    char prev0[sizeof(out->lines[0])];
+    prev0[0] = 0;
+    if (out->nLines > 0) memcpy(prev0, out->lines[0], sizeof(prev0));
     uint8_t n = 0;
     for (JsonVariant v : la) {
-      if (n >= 8) break;
+      if (n >= TamaState::TRANSCRIPT_MAX) break;
       const char* s = v.as<const char*>();
       strncpy(out->lines[n], s ? s : "", 91); out->lines[n][91]=0;
       n++;
     }
-    if (n != out->nLines || (n > 0 && strcmp(out->lines[n-1], out->msg) != 0)) {
+    if (n != out->nLines || (n > 0 && strcmp(out->lines[0], prev0) != 0)) {
       out->lineGen++;
     }
     out->nLines = n;

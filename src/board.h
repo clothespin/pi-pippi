@@ -100,6 +100,20 @@ static const int MENU_ROW_H = BOARD_HAS_TOUCH ? 16 : 14;
 static const int TEXT_COLS = BOARD_HAS_TOUCH ? 49 : 21;
 static const int TEXT_ROW_W = TEXT_COLS + 3;
 
+// The band the pet is centered in on the home screen -- the whole of the panel's
+// upper part, and the one number the pet's placement and the transcript under it
+// have to agree on (character.cpp centers the art in it; drawHUD() takes what is
+// left below it). Both supported panels are 240 tall, so the transcript gets 100px
+// and, at the row pitch below, twelve lines rather than the three it used to claim.
+static const int HOME_H = 140;
+static const int HUD_LH = 8;   // transcript row pitch: 6px glyphs + leading
+// Display rows the transcript is wrapped into -- not the lines stored, which is
+// TamaState::TRANSCRIPT_MAX: one line becomes up to five rows on the 21-glyph
+// panel. It only has to be comfortably more than the panel shows at a time, so
+// scrolling back is worth a press; the rows past it are the oldest, which is the
+// right thing to give up.
+static const int HUD_ROWS = 32;
+
 // ──────────────────────────── power ────────────────────────────────────
 // Battery percentage from 0..100. On boards with a PMIC gauge that is the
 // source; elsewhere the (vBat - 3.2V)/(4.2V - 3.2V) straight line the
