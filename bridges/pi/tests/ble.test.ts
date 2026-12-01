@@ -12,7 +12,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, utimesSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -552,8 +552,11 @@ test("a dropped link is re-taken, and the pet comes back on its own", async () =
 test("a rival's claim stops the reconnect, and says so", async () => {
   const { bus, transport, events, board: ours } = harness();
   await transport.connect(ADDRESS);
-  // Another window's Enter, a moment later than ours: the buddy belongs there now,
-  // and a reconnect from here would steal it back without a human asking.
+  // A human asked for the buddy here a minute ago, and in the other window a moment
+  // ago: the buddy belongs there now, and a reconnect from here would steal it back
+  // without anyone asking. Note the stamp is made here rather than by the connect
+  // above -- the transport does not stamp, on purpose (see the reconnect test).
+  ours.touch();
   utimesSync(ours.pathFor(), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
   const rival = new ClaimBoard({
     dir: ours.dirPath,
@@ -627,66 +630,27 @@ function linesFrom(events: Array<Record<string, any>>): Array<Record<string, unk
   return events.filter((event) => event.type === "line").map((event) => event.line);
 }
 
-test("a claim says it is coming before it drops whoever holds the link", async () => {
-  // The scan answers "is anyone holding this" and cannot answer "is anyone about to",
-  // which is the question a displaced window is asking when it decides the buddy is
-  // free. So the announcement has to exist before the Disconnect: that call is what
-  // wakes the incumbent's reconnect loop, and a marker written a round trip later is a
-  // marker nobody was looking at yet.
-  const { bus, transport, board: ours } = harness([{ address: ADDRESS, name: "Pi-99FE", connected: true }]);
-  const rival = otherWindow(ours);
-  let seenByRival: number | undefined;
-  bus.onRequest("Disconnect", () => {
-    seenByRival = rival.claimInFlight()?.pid;
-    return undefined; // let the fake answer it
-  });
+test("a reconnect does not re-date the claim, so a keystroke still outranks it", async () => {
+  // A claim is derived from the board, and the board moves when a human decides
+  // something -- not when a radio gets around to it. A transport that stamped as it
+  // dialed would find itself the newest claim on every retry, and two windows doing
+  // that is exactly the nine-hand-overs-in-56-seconds livelock this replaced: both
+  // sides forever re-awarding themselves the buddy between looks. Pinned at the only
+  // place it can be, because every other assertion about a reconnect passes either way.
+  const { bus, transport, board: ours } = harness();
+  ours.touch(); // the human's Enter, some time ago
+  const stamped = statSync(ours.pathFor()).mtimeMs;
   await transport.claim(ADDRESS);
-  assert.equal(seenByRival, process.pid, "the incumbent could see the dial before it was dropped");
-  await wait(10);
-  assert.equal(rival.claimInFlight(), undefined, "and a held link is not a dial in progress");
-});
-
-test("a dial in progress elsewhere is waited out rather than collided with", async () => {
-  // Two windows, one buddy, and a radio that cannot arbitrate: the last collision
-  // measured 9 hand-overs in 56s, each one caused by the other's claim looking like an
-  // open door. Here the other window says it is dialing, and this one does not reach.
-  const { bus, transport, board: ours } = harness();
-  const rival = otherWindow(ours);
-  rival.touchClaim();
-  const claiming = transport.claim(ADDRESS);
-  // Long enough that an unguarded dial would have been under way: the loop's own pause
-  // between attempts is 1s, so a window shorter than that proves nothing about why no
-  // connect happened.
-  await wait(1_300);
-  assert.equal(
-    bus.calls.filter((call) => call.endsWith("Device1.Connect")).length,
-    0,
-    "not one attempt at the radio while another window is halfway there",
-  );
-  console.log("CALLS:", JSON.stringify(bus.calls));
-  rival.clearClaim();
-  await claiming;
-  assert.equal(transport.state.connected, true, "and it goes in as soon as the dial is over");
-});
-
-test("a redial after a drop waits for a rival's dial as well", async () => {
-  // The claim path is one thing; the one that actually caused the loop is the automatic
-  // redial, which no human is waiting on and which starts the instant the link dies.
-  // If a rival's marker cannot stop *that*, the two windows are back to trading the
-  // buddy every few seconds with nobody at the keyboard.
-  const { bus, transport, board: ours } = harness();
-  await transport.connect(ADDRESS);
-  const dialed = () => bus.calls.filter((call) => call.endsWith("Device1.Connect")).length;
-  const before = dialed();
-  const rival = otherWindow(ours);
-  rival.touchClaim();
+  assert.equal(statSync(ours.pathFor()).mtimeMs, stamped, "a claim moves no date");
   bus.dropLink();
   await wait(1_300);
-  assert.equal(dialed(), before, "a redial is a claim, and a claim waits its turn");
-  rival.clearClaim();
-  await wait(400);
-  assert.equal(dialed(), before + 1, "and goes ahead once the rival's dial is over");
-  assert.equal(transport.state.connected, true);
+  assert.equal(transport.state.connected, true, "the link came back on its own");
+  assert.equal(statSync(ours.pathFor()).mtimeMs, stamped, "without dating a new claim as it did");
+  // And that is what keeps a window the human has moved to ahead of us: had the redial
+  // stamped, this next keystroke would have had to beat a timestamp from the radio.
+  const rival = otherWindow(ours);
+  rival.touch();
+  assert.equal(ours.check().allowed, false, "one keystroke elsewhere still wins");
 });
 
 test("a link that negotiates its MTU after connect writes in bigger pieces", async () => {

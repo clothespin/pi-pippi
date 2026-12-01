@@ -166,24 +166,6 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   while it runs. Measured on hardware: forced drop, link back in 6s, nobody touched
   anything. A chase is not free, though -- it may only spend what the human last gave
   it, which is the next bullet.
-* **A session that is dialing says so, because the radio will not.** A claim is
-  `disconnect whoever holds it` and then dial, and for those seconds the buddy is
-  advertising, attached to nobody, and looks free to everyone -- so the chase above and
-  the Enter below collide on it. The board carries a second fact for exactly that:
-
-  ```bash
-  # $BOARD/CLAIM: mtime = when this session started dialing, removed when it stops
-  stat -c %Y "$BOARD/CLAIM"   # younger than 25s, from a live pid, is a dial in progress
-  ```
-
-  It is written by the transport, not by the human's keystroke, because a reconnect
-  after a drop is a claim too and is the one nobody is watching. It is not part of
-  `check()` and never refuses permission -- it is measured in seconds, and a thing that
-  retries would outrank a keystroke forever. The answer it gets is "wait", and the wait
-  ends when the dial ends: which is why the first chase could come down from a guessed
-  12s to a 2s one, and why a two-window collision is now a two-second pause instead of
-  a fight. A marker whose writer died stops being a marker by subtraction, same as
-  everything else on this board.
 * **Who may claim the buddy is a directory, not a guess.** The board is
   `$PI_BUDDY_CLAIM_DIR` (`/tmp/pi-buddy-claims` by default) holding one empty file per
   session pid:
@@ -199,17 +181,23 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   Stamps are the state, so nothing is handed back, no lease expires, and a crash needs
   no cleanup: a dead process cannot touch its file again, and a stamp older than five
   minutes stops counting even if its pid got recycled.
+  Being *derived from the directory* is what makes the claim agreeable: every session
+  reading it gets the same answer, so there is one claimant at a time without a
+  negotiation. That is worth stating as a rule, because it is easy to break from the
+  radio side -- **nothing that is not a human decision may move a stamp**, and no part
+  of `ble.ts` does. A reconnect that re-dated its own claim would find itself the
+  newest claimant every time it looked, in every window independently, which is the
+  livelock two bullets down.
 * **Why a directory, when the radio is right there.** Because a scan answers "is
-  anyone holding this" and never "is anyone about to", and the two windows that both
-  read "free" both claim -- each claim dropping the other's link, each drop re-arming
-  the other's chase. Measured between two windows on one machine: nine hand-overs in
-  56s, held 3s, stolen, repeat, both sides logging `buddy back after 11s` and neither
-  able to see that it is the one being stolen from. No delay is safe to guess, and a
-  longer first wait only moves the collision. The board is the question the radio cannot
-  answer, asked somewhere it can be answered: the stamps say who the human last typed
-  at, and `$BOARD/CLAIM` says who is halfway to the device right now. Checking them
-  before claiming is what turns nine exchanges into one: the window the human left
-  stands down, logs which pid beat it, and stops.
+  anyone holding this" and never "who did the human last ask for", and a chase driven
+  off the first question takes the pet off the window the human is in. Measured between
+  two windows on one machine before the board existed: nine hand-overs in 56s, held 3s,
+  stolen, repeat, both sides logging `buddy back after 11s` and neither able to see that
+  it is the one being stolen from. Not two windows disagreeing about a decision -- both
+  were obeying their own retry, and a retry that acts on the radio instead of on the
+  board re-awards the buddy to whoever is doing it. Asking the directory before every
+  attempt is what turns nine exchanges into one: the window the human left stands down,
+  logs which pid beat it, and stops.
 * **An approval outranks the board, and masks it.** A tool call blocked on an answer is
   worth interrupting another window for, so it stamps the board and claims -- and then
   writes `$BOARD/APPROVAL`, which is not a stamp. A stamp says who the human left last;

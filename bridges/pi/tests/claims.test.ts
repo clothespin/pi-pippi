@@ -5,7 +5,9 @@
  * this file is what remains now the radio lives in this process too, and it keeps
  * the rules the bridge actually leans on honest -- newest touch
  * wins, never-typed-at is last in line, a dead pid is debris, ties go to the higher
- * pid, and a board that cannot be read must not stop a session working.
+ * pid, and a board that cannot be read must not stop a session working. A board that
+ * cannot be *written* is the opposite case and gets its own test below: the write is
+ * the claim, so refusing it is the answer, not an error to work around.
  *
  * The pids are invented, so liveness is injected: whether pid 4242 happens to exist
  * is a fact about the machine running the tests and should never decide one.
@@ -64,11 +66,6 @@ class Fixture {
     }
   }
 
-  /** What a third session thinks is dialing, by pid. */
-  claimOf(board: ClaimBoard): number | undefined {
-    return board.claimInFlight()?.pid;
-  }
-
   beat(verdict: Verdict): { beatenBy: number } {
     assert.equal(verdict.allowed, false, "expected a refusal");
     return verdict as { allowed: false; beatenBy: number; ageMs: number };
@@ -123,9 +120,11 @@ test("a rival that has not been typed at for a long time stops counting", async 
 });
 
 test("an exact tie goes to the higher pid", async () => {
-  // Two `open()` calls in the same clock tick. A person cannot do this -- they type in
-  // one window at a time -- so the requirement is that the two sessions reach one
-  // answer rather than the right answer, and the next keystroke reorders the board.
+  // Two `open()` calls in the same clock tick, which a person cannot do -- they type in
+  // one window at a time, and the second would need a window switch inside the same
+  // millisecond. The rule is kept for the sake of the comparison being total, not
+  // because the case is expected: with it, two sessions cannot compute different
+  // answers from one directory listing, and that is the only thing the board is for.
   const f = new Fixture();
   f.tie(f.a, f.b);
   assert.equal(f.b.check().allowed, true, "B leads the tie");
@@ -150,24 +149,37 @@ test("junk in the directory is not a claim", async () => {
   rmSync(f.dir, { recursive: true, force: true });
 });
 
-test("a board that cannot be used says so once and lets the session work", () => {
-  // A directory that cannot hold a stamp. The failure must not read as "somebody else
-  // is ahead of me" -- that would take the buddy away from every window on the machine
-  // because of a permissions problem on a temporary directory -- so a broken board is
-  // a warning and then business as usual, and the warning is not repeated per
-  // keystroke.
+test("a board that cannot be stamped refuses the claim, and says so once", () => {
+  // A directory that cannot hold a stamp. Two things have to be true at once. It must
+  // not read as "somebody else is ahead of me" -- that would take the buddy away from
+  // every window on the machine because of a permissions problem on a temporary
+  // directory -- so a broken board is no rival. And it must not read as "claim away":
+  // the stamp *is* the claim, so a session that could not write one did not acquire it
+  // and yields until the human asks again. The warning is not repeated per keystroke.
   const logs: string[] = [];
   const board = new ClaimBoard({
     dir: join("/proc", String(process.pid), "no-stamps-here"),
     pid: A,
   });
   board.onLog = (_level, message) => logs.push(message);
-  board.touch();
+  assert.equal(board.touch(), false, "no stamp, and it says so to the caller");
+  assert.equal(board.touch(), false, "a board that will not take a stamp does not start taking them");
   assert.equal(board.check().allowed, true, "a broken board is not a rival");
-  assert.ok(logs.length >= 1, "it has to say the board is unusable");
-  board.touch();
+  assert.equal(board.leader(), undefined, "and it claims nothing for anyone");
   board.check();
   assert.equal(logs.length, 1, `said once, not on every keystroke: ${JSON.stringify(logs)}`);
+  assert.match(logs[0], /not claiming/);
+});
+
+test("a stamp that lands reports that it landed", () => {
+  // The other half of the return value, so the one above cannot be satisfied by a
+  // `touch` that always says no -- which would be invisible everywhere but here.
+  const f = new Fixture();
+  assert.equal(f.a.touch(), true);
+  assert.ok(existsSync(f.a.pathFor()));
+  assert.equal(f.a.check().allowed, true);
+  assert.equal(f.a.leader(), A, "and everybody agrees who holds it");
+  rmSync(f.dir, { recursive: true, force: true });
 });
 
 test("the leader is who a third party says it is", async () => {
@@ -224,67 +236,4 @@ test("defaultBoardDir follows the state directory it was given", async () => {
   assert.equal(typeof alive(process.pid), "boolean");
   assert.equal(alive(process.pid), true);
   assert.equal(alive(ZOMBIE), false);
-});
-
-// -------------------------------------------------------------- a dial in progress
-
-test("a dial is visible to the window it is about to inconvenience", async () => {
-  // The scan answers "is anyone holding this" and the stamps answer "who did the human
-  // last ask". Neither answers the question a reconnecting window actually has -- is
-  // somebody halfway to the buddy right now -- and getting it wrong is what measured as
-  // nine hand-overs in 56s between two windows, each caused by the other's claim looking
-  // like an open door.
-  const f = new Fixture();
-  assert.equal(f.b.claimInFlight(), undefined, "an idle board has nobody dialing");
-  f.a.touchClaim();
-  const rival = f.b.claimInFlight();
-  assert.ok(rival, "B sees A's dial");
-  assert.equal(rival!.pid, A);
-  // Not part of check(): permission is about the human's keystroke, and a dial retries
-  // itself, so folding the two together would let a reconnect loop outrank a person.
-  assert.equal(f.b.check().allowed, true, "a dial does not refuse anyone's permission");
-  f.a.clearClaim();
-  assert.equal(f.b.claimInFlight(), undefined, "and it ends when the dial does");
-  rmSync(f.dir, { recursive: true, force: true });
-});
-
-test("a dial is never waited for by the session making it", async () => {
-  const f = new Fixture();
-  f.a.touchClaim();
-  assert.equal(f.a.claimInFlight(), undefined, "A must not sit out its own claim");
-  rmSync(f.dir, { recursive: true, force: true });
-});
-
-test("a dial that outlived its session stops being a dial", async () => {
-  // Two ways a marker is a lie: the process that wrote it is gone, or it has been
-  // sitting there longer than any connect takes. Both have to expire by subtraction --
-  // nothing is coming to clean a tmpfs, and a wait on either is a buddy nobody can get.
-  const f = new Fixture();
-  f.a.touchClaim();
-  f.living.delete(A);
-  assert.equal(f.b.claimInFlight(), undefined, "a dead pid is not dialing");
-  f.living.add(A);
-  const at = (Date.now() - 26_000) / 1000;
-  utimesSync(f.a.claimPath(), at, at);
-  assert.equal(f.b.claimInFlight(), undefined, "26s is not a connect, whatever its pid says");
-  rmSync(f.dir, { recursive: true, force: true });
-});
-
-test("putting a dial down does not put down someone else's", async () => {
-  // A claims, B claims over it, A's claim finishes -- and if A unlinks the file on the
-  // way out, B is dialing invisibly, which is the exact hole the marker exists to close.
-  const f = new Fixture();
-  f.a.touchClaim();
-  f.b.touchClaim();
-  f.a.clearClaim();
-  // `claimInFlight` is "is somebody dialing", not "am I", so the honest assertion here
-  // is about the file: A's way out must not have removed B's announcement.
-  assert.ok(existsSync(f.a.claimPath()), "A left the marker it did not write");
-  assert.equal(f.b.claimInFlight(), undefined, "and B is never made to wait on a dial by itself");
-  // ...but the file itself must still be there for a third window to see.
-  const c = f.make(333);
-  assert.equal(f.claimOf(c), B, "C still sees B's dial");
-  f.b.clearClaim();
-  assert.equal(f.claimOf(c), undefined, "and it goes when B is finished");
-  rmSync(f.dir, { recursive: true, force: true });
 });

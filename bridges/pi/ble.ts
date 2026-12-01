@@ -46,14 +46,6 @@ import {
 /** How long ATT flow control is worth waiting out before the frame is abandoned. */
 const WRITE_RETRY_LIMIT = 25;
 
-/**
- * How long another session's dial-in-progress is waited out before reaching for the
- * radio anyway. Longer than a whole release-and-dial measured here (~6s), shorter than
- * the marker's own TTL, so the session that gives up is the one that has been waiting
- * and not the one that is working.
- */
-const RIVAL_CLAIM_WAIT_MS = 10_000;
-
 const NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
 const NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -392,16 +384,18 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   }
 
   /**
-   * Point the link loop at a device, optionally taking the link from whoever
-   * holds it now.
+   * Point the link loop at a device, optionally taking the link from whoever holds it.
    *
-   * Stamping the board happens here and nowhere else. A claim is a fact about a
-   * human decision, so it is dated when that decision arrives; dating it when the
-   * radio finishes would rank a claim by how slow the buddy was, which is exactly
-   * how a slower keystroke ends up outranking the one that beat it.
+   * Nothing here stamps the board, and that is load-bearing. The board is the whole of
+   * who owns the buddy -- a claim is derived from it, not from this method's opinion --
+   * so the only thing that may move a stamp is the decision that caused this call:
+   * `noteUserInput`, `/buddy connect`, an approval. This method is also how an
+   * unattended reconnect arrives, and a loop that dated its own claim would find itself
+   * newest every time it looked. Nine hand-overs in 56 seconds was not two windows
+   * disagreeing about the board; it was each of them re-awarding itself the buddy
+   * between looks, which is what a stamp moved by a retry instead of a human means.
    */
   private async begin(target: string | undefined, takeOver: boolean): Promise<void> {
-    this.board.touch();
     // A link we already have is the answer to the same question; re-asking it
     // would tear down a working connection to build the connection we have.
     if (this.state.connected && (!target || this.state.address === target.toUpperCase())) return;
@@ -411,50 +405,11 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       return;
     }
     this.target = found;
-    // Wait, then announce, then take: in the other order our own marker is the newest
-    // thing on the board and hides the rival we were about to wait for. Announcing
-    // before the drop is still what matters -- the instant the incumbent's link dies is
-    // the instant its reconnect loop wakes and looks at this buddy -- and the wait is
-    // what makes the two windows take turns instead of both landing on the same dial.
-    await this.waitForRivalClaim();
-    if (takeOver) {
-      this.board.touchClaim();
-      await this.releaseLink(found);
-    }
+    if (takeOver) await this.releaseLink(found);
     this.restartLink();
     // Return once the link is actually up: a caller that sees success and then
     // reads `connected: false` would conclude the buddy is gone.
     await this.linkUp();
-  }
-
-  /**
-   * Sit out a dial another session started.
-   *
-   * This is the wait that replaces guessing. A window with a dropped link used to hold
-   * its hand for a fixed grace -- 12s here, sized to be longer than anyone else's claim
-   * might take -- because the radio cannot say "somebody is connecting to me". It still
-   * cannot; the board can, and the wait ends when the dial ends instead of when the
-   * guess runs out, which is why the grace in the bridge could come down to seconds.
-   *
-   * Bounded, because a marker is only evidence. If a rival is still dialing after the
-   * ceiling, either its buddy is not this buddy or it is retrying a dial that keeps
-   * failing, and in both cases standing here forever is the worse mistake -- so say so
-   * and reach for the radio like everyone else.
-   */
-  private async waitForRivalClaim(): Promise<void> {
-    const deadline = Date.now() + RIVAL_CLAIM_WAIT_MS;
-    let named = 0;
-    for (;;) {
-      if (this.closing) return;
-      const rival = this.board.claimInFlight();
-      if (rival === undefined) return;
-      named = rival.pid;
-      if (Date.now() >= deadline) {
-        this.log("warn", `pid ${named} is still claiming after ${Math.round(RIVAL_CLAIM_WAIT_MS / 1000)}s; trying anyway`);
-        return;
-      }
-      await delay(250);
-    }
   }
 
   /** No device named: look for one, and use it if there is exactly one candidate. */
@@ -535,10 +490,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private async holdLink(): Promise<"dropped" | "stopped" | "bus"> {
     const target = this.target!;
     try {
-      // An automatic reconnect is a claim too, and the only one anyone else can see.
-      await this.waitForRivalClaim();
       if (this.closing) return "stopped";
-      this.board.touchClaim();
       const peer = await this.findPeer(target);
       if (!peer) {
         this.fail(`no BlueZ device for ${target}; run /buddy scan`);
@@ -577,18 +529,13 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
         name: peer.name || undefined,
         mtu: Number(mtu) || undefined,
       });
-      // Held, not dialing: from here the buddy is somebody's, which is a different fact
-      // and one the radio does announce.
-      this.board.clearClaim();
       const dropped = await this.waitForDrop(peer.path);
-      this.board.clearClaim();
       this.peer = undefined;
       this.framer.reset();
       if (dropped === "stopped") return this.busGone ? "bus" : "stopped";
       this.setState({ connected: false, address: peer.address });
       return "dropped";
     } catch (error) {
-      this.board.clearClaim();
       if (this.closing) return "stopped";
       this.setState({ connected: false, address: target, error: describe(error) });
       await delay(1000);
@@ -823,11 +770,6 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   async close(): Promise<void> {
     this.closing = true;
     this.stopLink?.();
-    // A dial in progress ends when the dial does. Unlike the stamp -- which means "a
-    // human here wanted the buddy" and outlives the transport -- a marker that survives
-    // its session is a lie about work nobody is doing, and everyone else would sit it
-    // out.
-    this.board.clearClaim();
     for (const off of this.unsubscribes) off();
     this.unsubscribes = [];
     for (const waiter of [...this.waiters]) waiter.reject(new Error("transport closed"));

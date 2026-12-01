@@ -14,7 +14,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, statSync, unlinkSync, utimesSync } from "node:fs";
+import { mkdtempSync, unlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -204,6 +204,60 @@ test("Enter in this session attaches the buddy", async () => {
   await settle();
   assert.equal(transport.claims, 1);
   assert.equal(bridge.connected, true);
+});
+
+/**
+ * A board this session cannot write. Not a permissions trick, which root would walk
+ * straight past: `/proc/<pid>/…` refuses to hold a file for anybody, so `touch` fails
+ * the way a full, frozen, or misowned tmpfs fails -- and the answer has to be the same
+ * for all of them, because the stamp is what a claim is made of.
+ */
+function unstampable(pid: number, onLog?: (message: string) => void): ClaimBoard {
+  const board = new ClaimBoard({
+    dir: join("/proc", String(process.pid), "no-stamps-here"),
+    pid,
+    isAlive: () => true,
+  });
+  if (onLog) board.onLog = (_level, message) => onLog(message);
+  return board;
+}
+
+test("a keystroke the board refused does not claim the buddy", async () => {
+  const transport = new HopTransport();
+  const logs: string[] = [];
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+    onLog: (_level, message) => logs.push(message),
+  });
+  await bridge.start({
+    claimBoard: unstampable(++nextPid, (m) => logs.push(m)),
+    device: DEVICE,
+    claimBudgetMs: 50,
+  });
+
+  bridge.noteUserInput();
+  await settle();
+  // Reaching for the radio on a claim that was never made is how two windows end up on
+  // one buddy, and it is what the refusal was for: yield, and let the next Enter ask.
+  assert.equal(transport.claims, 0, "no stamp, no claim");
+  assert.equal(bridge.connected, false);
+  assert.equal(bridge.reclaiming, false, "and nothing was armed to go and get it");
+  assert.match(logs.join("\n"), /claim board/, "the human gets a reason, not a silence");
+  await bridge.stop();
+});
+
+test("a device choice outlives a claim that could not be made", async () => {
+  // `/buddy connect AA:BB:…` is two decisions, and only one of them failed: which pet
+  // this window wants is the human's and is kept, whether the pet may be taken now is
+  // the board's and is not.
+  const transport = new HopTransport();
+  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  await bridge.start({ claimBoard: unstampable(++nextPid), claimBudgetMs: 50 });
+
+  await bridge.connectTo(DEVICE, "Fake-Buddy");
+  await settle();
+  assert.equal(bridge.config.device, DEVICE, "remembered");
+  assert.equal(transport.claims, 0, "but not claimed");
+  await bridge.stop();
 });
 
 test("a session already holding the buddy does not re-claim it", async () => {

@@ -35,6 +35,7 @@ import {
   oneLine,
   timeSync,
   truncateBytes,
+  MAX_ENTRIES,
   MAX_PROMPT_HINT_BYTES,
 } from "./protocol.ts";
 import { ClaimBoard, type Verdict } from "./claims.ts";
@@ -130,14 +131,15 @@ export interface BridgeConfig {
   /**
    * Pause before the first auto-reclaim.
    *
-   * Two seconds, which used to be twelve. The long wait was not politeness toward the
-   * buddy, it was a guess: another window's claim takes 4-6s to land (disconnect the
-   * holder, then dial), during which the device is advertising and looks free, so a
-   * hasty scan used to take it off them and start a fight. The board now says when a
-   * dial is in progress (claims.ts), which turns "wait longer than the worst claim"
-   * into "wait for the thing that is actually happening" -- and this number is what is
-   * left over: the gap between a link dying here and a rival's marker appearing there,
-   * which is one scheduler tick plus one radio round trip, not six seconds.
+   * Two seconds, where it used to be twelve. The twelve was a guess at somebody else's
+   * claim: another window's takeover takes 4-6s to land, during which the buddy is
+   * attached to nobody and advertising to everyone, and a scan into that gap read as
+   * "free" and used to start a fight over it. The delay is not guarding that any more,
+   * because the delay was never the thing that could: the board is re-read before every
+   * attempt, and a session that is not the leader does not reach for the radio. What is
+   * left is the buddy itself -- seconds after a reset it is still in its bootloader, and
+   * a scan then proves nothing except that we can scan -- so the first pause is one
+   * short nap and the ladder below does the waiting.
    */
   reclaimFirstMs: number;
   /**
@@ -208,8 +210,6 @@ const CLAIM_COOLDOWN_MS = 15_000;
 const RECLAIM_MAX_DELAY_MS = 20_000;
 /** How long to listen for advertisements before deciding the buddy is not there. */
 const RECLAIM_SCAN_MS = 2_500;
-/** How often a chase re-reads the board while a rival's dial is in progress. */
-const RIVAL_CLAIM_POLL_MS = 500;
 
 /** `approvalTimeoutMs: 0` means the prompt waits forever, so the mask cannot expire
  * with it: a crashed question would take the buddy out of circulation. */
@@ -348,8 +348,6 @@ export class BuddyBridge {
   private reclaim?: { deadline: number; delay: number; startedAt: number };
   private reclaimTimer?: ReturnType<typeof setTimeout>;
   private reclaimScanning = false;
-  /** Sooner or later a rival's dial is news worth one line, and only one. */
-  private reclaimRivalLogged = false;
   /**
    * Set when this window is not the one the human is using: another process
    * stamped the claim board more recently, which is a decision made in a window
@@ -456,10 +454,10 @@ export class BuddyBridge {
       void this.transport.close().catch(() => undefined);
       this.stopTimers();
     } else {
-      this.board.touch();
-      this.displaced = false;
       this.startTimers();
-      void this.connect();
+      // Enabling is a human decision, so it is what dates the claim -- but the claim
+      // is what the rest of this is for, so a stamp that fails stops it here.
+      if (this.stampClaim()) void this.connect();
     }
   }
 
@@ -537,11 +535,13 @@ export class BuddyBridge {
 
   /** Remember a device and (re)connect to it. */
   async connectTo(target: string, name?: string): Promise<void> {
-    this.board.touch();
-    this.displaced = false;
     this.store.save({ device: target, deviceName: name });
     this.config.device = target;
     if (name !== undefined) this.config.deviceName = name;
+    // The device is remembered even when the claim fails -- that was the human's
+    // choice, not the radio's -- but the claim is what the connect is, and a failed
+    // stamp means it was not made.
+    if (!this.stampClaim()) return;
     await this.connect();
   }
 
@@ -557,11 +557,12 @@ export class BuddyBridge {
    * adapter unusable for all of them.
    */
   /**
-   * The one route by which this session reaches for the radio -- which is why the dial
-   * is announced by the transport rather than here (see `touchClaim` in claims.ts): a
-   * reconnect after a drop goes through it too, with no human and no bridge policy in
-   * the loop, and an unannounced claim is precisely the one another window needed to
-   * see coming.
+   * The one route by which this session reaches for the radio, whether the cause is a
+   * keystroke or the chase below. What it pointedly does not do is stamp the board:
+   * every caller that represents a human decision stamps it first, and if this did too
+   * then a retry would date a claim by when the radio got around to it -- which is how a
+   * chase makes itself the newest claim on the board forever, in every window,
+   * independently.
    */
   async connect(): Promise<void> {
     if (!this.enabled || !this.sessionOpen) return;
@@ -597,9 +598,10 @@ export class BuddyBridge {
     // Stamped before the early returns, and before anything else: this touch is
     // what a claim is drawn from later, including a chase this session starts after
     // the human has walked away from the keyboard. It also ends a lost claim, which
-    // is exactly what the message asking for Enter is on about.
-    this.board.touch();
-    this.displaced = false;
+    // is exactly what the message asking for Enter is on about. If the board refused
+    // it, this keystroke bought nothing and is not spent: stay as we were -- attached
+    // if attached, yielded if yielded -- and let the next Enter ask again.
+    if (!this.stampClaim()) return;
     if (!this.enabled || this.connected) return;
     if (this.claimInFlight) return;
     const claim = this.connect();
@@ -815,7 +817,9 @@ export class BuddyBridge {
 
   private pushEntry(text: string): void {
     const stamped = `${clockTime()} ${truncateBytes(oneLine(text), 80)}`;
-    this.entries = [stamped, ...this.entries.filter((entry) => entry !== stamped)].slice(0, 8);
+    // Newest first, which is what the device's pane and its byte-budget trim both
+    // assume: dropping from the tail is dropping the oldest thing the pet knew.
+    this.entries = [stamped, ...this.entries.filter((entry) => entry !== stamped)].slice(0, MAX_ENTRIES);
   }
 
   buildSnapshot(): Snapshot {
@@ -1001,6 +1005,20 @@ export class BuddyBridge {
   }
 
   /**
+   * Date this window's claim on behalf of a human decision, and answer whether this
+   * session may now act. A claim *is* this date -- the board is not a record of a
+   * claim, it is the claim -- so a stamp that could not be written means there was no
+   * claim to make, and the buddy stays exactly where it is until the human asks again.
+   * The write failing is not a fault to work around: it may be the filesystem refusing
+   * exactly the collision the board exists to avoid.
+   */
+  private stampClaim(): boolean {
+    if (!this.board.touch()) return false;
+    this.displaced = false;
+    return true;
+  }
+
+  /**
    * Two refusals, because they have two remedies. Somebody else was typed in more
    * recently: pressing Enter here settles that. Somebody else has a question on the
    * screen: pressing Enter here would be interrupting it, and the asking does not have
@@ -1046,13 +1064,13 @@ export class BuddyBridge {
     this.scheduleReclaim();
   }
 
-  private scheduleReclaim(delayMs?: number): void {
+  private scheduleReclaim(): void {
     if (!this.reclaim) return;
     clearTimeout(this.reclaimTimer);
     this.reclaimTimer = setTimeout(() => {
       this.reclaimTimer = undefined;
       void this.reclaimOnce();
-    }, delayMs ?? this.reclaim.delay);
+    }, this.reclaim.delay);
     this.reclaimTimer.unref?.();
   }
 
@@ -1071,19 +1089,6 @@ export class BuddyBridge {
     // a buddy that fell over. A chase that ignores it is a claim, and a claim is a
     // disconnect on whoever has the link.
     if (!this.boardAllowsClaim()) return this.endReclaim();
-    // A rival's dial is not a missed attempt, so it does not spend one: the buddy is
-    // free because somebody in another window is in the middle of taking it, and the
-    // two seconds here are that dial's remaining time rather than another scan.
-    const rival = this.board.claimInFlight();
-    if (rival !== undefined) {
-      if (!this.reclaimRivalLogged) {
-        this.reclaimRivalLogged = true;
-        this.events.onLog?.("info", `pid ${rival.pid} is claiming the buddy; waiting for it`);
-      }
-      this.scheduleReclaim(RIVAL_CLAIM_POLL_MS);
-      return;
-    }
-    this.reclaimRivalLogged = false;
     if (Date.now() >= cycle.deadline) {
       this.endReclaim();
       this.events.onLog?.(
@@ -1132,7 +1137,6 @@ export class BuddyBridge {
     clearTimeout(this.reclaimTimer);
     this.reclaimTimer = undefined;
     this.reclaim = undefined;
-    this.reclaimRivalLogged = false;
   }
 
   /** Called from the link-up edge: the chase is over, and it worked. */
@@ -1242,9 +1246,11 @@ export class BuddyBridge {
     // from settling in. The prompt's own `touchMask` then restamps it, and that second
     // write is the one the arithmetic runs on -- the deadline moves to when the question
     // actually appeared, which is when the pet's dialog started its own count.
-    this.board.touch();
     this.board.touchMask();
-    await withBudget(this.connect(), this.config.claimBudgetMs);
+    // The mask is written whether or not the claim can be, because the question is
+    // real either way: it gets asked in the terminal regardless. What a failed stamp
+    // cancels is asking it of the pet -- no claim, no radio.
+    if (this.stampClaim()) await withBudget(this.connect(), this.config.claimBudgetMs);
     if (!this.connected) {
       this.claimFailedAt = Date.now();
       this.board.clearMask();
@@ -1343,7 +1349,10 @@ export class BuddyBridge {
       // same constant. Refreshing it would move the start time, which is the one thing
       // the arithmetic is not allowed to lose: a refreshed mask is an approval that
       // outlives its own timeout and quietly grounds every other window on the machine.
-      this.board.touch();
+      // The claim stamp beside it is a different matter: this session already made its
+      // claim to get here, so a stamp that fails at this point costs the pet's screen
+      // and does not call off a question the human is about to answer in the terminal.
+      this.stampClaim();
       this.board.touchMask();
       this.sendSnapshot(true);
 
