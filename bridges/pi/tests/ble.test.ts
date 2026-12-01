@@ -303,7 +303,7 @@ function otherWindow(ours: ClaimBoard): ClaimBoard {
 
 function harness(
   devices: Array<Partial<FakeDevice> & { address: string }> = [{ address: ADDRESS, name: "Pi-99FE" }],
-  options: { wireLogPath?: string; pid?: number } = {},
+  options: { wireLogPath?: string; pid?: number; dialBudgetMs?: number } = {},
 ): { bus: FakeBluez; transport: BluezTransport; events: any[]; board: ClaimBoard } {
   const bus = new FakeBluez();
   for (const device of devices) bus.addDevice(device);
@@ -313,6 +313,7 @@ function harness(
     board: claims,
     connectTimeoutMs: 250,
     scanTimeoutMs: 20,
+    dialBudgetMs: options.dialBudgetMs,
     wireLogPath: options.wireLogPath,
   });
   const events: any[] = [];
@@ -699,4 +700,40 @@ test("a link that negotiates its MTU after connect writes in bigger pieces", asy
   await wait(50);
   assert.equal(bus.writes.length, 1, "one piece once the link is wide");
   assert.equal(Buffer.concat(bus.writes).toString(), payload + "\n");
+});
+
+test("a buddy that will not answer is left alone, in one sentence", async () => {
+  // The retry ladder doubles to fifteen seconds, which is right for a buddy that
+  // is asleep and wrong for a host that is powered off: the loop would be asking
+  // until the process exits. So there is a budget, and spending it is a decision
+  // with a sentence attached, not a silence.
+  const { bus, transport, events } = harness([{ address: ADDRESS, name: "Pi-99FE" }], { dialBudgetMs: 1_200 });
+  bus.connectError = "Host is not reachable";
+  await transport.claim(ADDRESS).catch(() => undefined);
+  const dials = () => bus.calls.filter((c) => c === "org.bluez.Device1.Connect").length;
+  // The ladder is 1s then 2s, so a 1.2s budget buys exactly two attempts: the second
+  // is still inside the budget, the third is not.
+  await wait(3_400);
+  assert.equal(dials(), 2);
+  const gaveUp = events.filter((e) => e.type === "log" && /did not answer in \d+s; press Enter/.test(e.message ?? ""));
+  assert.equal(gaveUp.length, 1, `exactly one sentence, saw ${JSON.stringify(gaveUp)}`);
+  assert.match(transport.state.error ?? "", /not reachable after \d+s/);
+  const stopped = dials();
+  await wait(700);
+  assert.equal(dials(), stopped, "giving up has to mean giving up");
+});
+
+test("Enter starts the budget over, because the human has news the loop does not", async () => {
+  const { bus, transport } = harness([{ address: ADDRESS, name: "Pi-99FE" }], { dialBudgetMs: 200 });
+  bus.connectError = "Host is not reachable";
+  await transport.claim(ADDRESS).catch(() => undefined);
+  await wait(1_500);
+  const stopped = bus.calls.filter((c) => c === "org.bluez.Device1.Connect").length;
+  bus.connectError = undefined;
+  await transport.claim(ADDRESS);
+  assert.equal(transport.state.connected, true);
+  assert.ok(
+    bus.calls.filter((c) => c === "org.bluez.Device1.Connect").length > stopped,
+    "a claim after giving up must actually dial again",
+  );
 });

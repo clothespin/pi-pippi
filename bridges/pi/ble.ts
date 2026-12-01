@@ -64,6 +64,15 @@ const DEFAULT_MTU = 23;
 const MIN_ATT_PAYLOAD = 20;
 /** A link shorter than this never really worked, so the dial after it backs off. */
 const FAST_DROP_MS = 2_000;
+/**
+ * How long the dial loop may keep trying without ever getting a link. The backoff
+ * below bounds how loud the loop is; this bounds how long it is allowed to be
+ * wrong. A host that is powered off is not going to answer the two-hundredth dial,
+ * and a transport that asks every fifteen seconds until the process exits is not a
+ * policy but a leak -- it also leaves the human looking at "connecting" forever
+ * when the truthful answer is "I cannot reach it".
+ */
+const DIAL_BUDGET_MS = 90_000;
 /** A device that talks without ever finishing a line is broken; stop buffering. */
 const MAX_RX_BUFFER = 4096;
 
@@ -229,6 +238,8 @@ export interface BleTransportOptions {
   device?: string;
   connectTimeoutMs?: number;
   scanTimeoutMs?: number;
+  /** How long the dial loop may go without a link before it stops and says so. */
+  dialBudgetMs?: number;
   /** Every frame in both directions, appended here. $PI_BUDDY_WIRE_LOG by default. */
   wireLogPath?: string;
   /** Only advertise-matches by service UUID unless a name starts with this. */
@@ -258,6 +269,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private readonly bus: BleBus;
   private board: ClaimBoard;
   private readonly connectTimeoutMs: number;
+  private readonly dialBudgetMs: number;
   private readonly scanTimeoutMs: number;
   private readonly namePrefix: string;
   private readonly logger?: (level: "info" | "warn", message: string) => void;
@@ -277,6 +289,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private busGone = false;
   /** Consecutive failed dial attempts, which is what the next wait is drawn from. */
   private dialFails = 0;
+  private retryStartedAt = 0;
   private linkUpAt = 0;
   private closing = false;
   private started?: Promise<void>;
@@ -299,6 +312,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     this.target = options.device ?? process.env.PI_BUDDY_DEVICE;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 25_000;
     this.scanTimeoutMs = options.scanTimeoutMs ?? 8_000;
+    this.dialBudgetMs = options.dialBudgetMs ?? DIAL_BUDGET_MS;
     this.namePrefix = options.namePrefix ?? "";
     this.tap = new WireTap(options.wireLogPath ?? process.env.PI_BUDDY_WIRE_LOG);
     this.logger = options.log;
@@ -410,6 +424,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       return;
     }
     this.target = found;
+    this.retryStartedAt = 0;
     if (takeOver) await this.releaseLink(found);
     this.restartLink();
     // Return once the link is actually up: a caller that sees success and then
@@ -472,6 +487,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
           this.log("info", "not reconnecting: another session touched the buddy more recently");
           return;
         }
+        if (this.outOfBudget()) return;
       }
     })();
     this.linkTask = task;
@@ -529,6 +545,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       const mtu = await this.property<number>(CHAR_IFACE, "MTU", chars.tx).catch(() => DEFAULT_MTU);
       this.setAttPayload(mtu);
       this.dialFails = 0;
+      this.retryStartedAt = 0;
       this.linkUpAt = Date.now();
       this.setState({
         connected: true,
@@ -562,7 +579,30 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
    */
   private nextDialDelay(): number {
     this.dialFails++;
+    if (this.retryStartedAt === 0) this.retryStartedAt = Date.now();
     return Math.min(1_000 * 2 ** Math.min(this.dialFails - 1, 4), 15_000);
+  }
+
+  /**
+   * Give up, once, out loud. The remedy for a buddy that will not answer is not
+   * more dials; it is a human, and the only thing a human can do here is press
+   * Enter. So the loop says the bad sentence, leaves the failure in the state for
+   * the status line to show, and stops -- and the next Enter finds the retry
+   * ladder rebuilt from scratch, because a person who presses it has a reason
+   * the last ninety seconds did not have.
+   */
+  private outOfBudget(): boolean {
+    if (this.retryStartedAt === 0) return false;
+    const spent = Date.now() - this.retryStartedAt;
+    if (spent < this.dialBudgetMs) return false;
+    this.retryStartedAt = 0;
+    this.setState({
+      connected: false,
+      address: this.target,
+      error: `buddy not reachable after ${Math.round(spent / 1000)}s`,
+    });
+    this.log("warn", `buddy did not answer in ${Math.round(spent / 1000)}s; press Enter here to try again`);
+    return true;
   }
 
   /** Resolves when the link goes, or when the loop is told to stop. */

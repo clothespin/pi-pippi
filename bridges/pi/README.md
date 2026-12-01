@@ -208,6 +208,15 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   board re-awards the buddy to whoever is doing it. Asking the directory before every
   attempt is what turns nine exchanges into one: the window the human left stands down,
   logs which pid beat it, and stops.
+* **A dial that never lands is stopped, and said once.** Between "the buddy is asleep"
+  and "the machine it lives on is powered off" the radio looks identical, and a retry
+  ladder cannot tell them apart -- so the ladder has a budget (90s). Spending it ends
+  the loop with one sentence, `buddy did not answer in Ns; press Enter here to try
+  again`, and leaves `not reachable` in the state for the status line. An unbounded
+  retry is not patience: it is a process quietly talking to a device no human is
+  waiting for, showing "connecting" forever when the true answer is "I can't reach it".
+  Enter restarts the budget from nothing, because the person pressing it has news the
+  loop does not.
 * **An approval outranks the board, and masks it.** A tool call blocked on an answer is
   worth interrupting another window for, so it stamps the board and claims -- and then
   writes `$BOARD/APPROVAL`, which is not a stamp. A stamp says who the human left last;
