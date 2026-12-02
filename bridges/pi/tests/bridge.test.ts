@@ -89,10 +89,10 @@ class FakeTransport implements BridgeTransport {
   }
 }
 
-function makeBridge(overrides: Partial<BridgeConfig> = {}) {
+function makeBridge(overrides: Partial<BridgeConfig> = {}, events: import("../bridge.ts").BridgeEvents = {}) {
   const transport = new FakeTransport();
   const store = new MemoryStateStore();
-  const bridge = new PippiBridge(transport, store);
+  const bridge = new PippiBridge(transport, store, events);
   return {
     bridge,
     transport,
@@ -864,5 +864,55 @@ test("a stale bond ends the reclaim: a retry cannot delete a key", async () => {
   const at = scans;
   await tick(200);
   assert.equal(scans, at, "no scan, no claim, no connect after a refused pairing");
+  await bridge.stop();
+});
+
+// --- compatibility handshake (REFERENCE.md "Compatibility") -----------------
+
+async function collectVersionWarnings(data: Record<string, unknown>): Promise<string[]> {
+  const logs: string[] = [];
+  const { bridge, transport, start } = makeBridge({}, {
+    onLog: (level, message) => { if (level === "warn") logs.push(message); },
+  });
+  await start();
+  transport.fromDevice({ ack: "status", ok: true, data: { name: "P", ...data } });
+  await tick();
+  await bridge.stop();
+  return logs.filter((m) => m.includes("version"));
+}
+
+test("a firmware at the floor passes the handshake silently", async () => {
+  const warns = await collectVersionWarnings({ version: "0.1.0" });
+  assert.deepEqual(warns, []);
+});
+
+test("a newer firmware passes too", async () => {
+  const warns = await collectVersionWarnings({ version: "1.10.0" });
+  assert.deepEqual(warns, []);
+});
+
+test("a firmware below the floor warns, naming both versions", async () => {
+  const warns = await collectVersionWarnings({ version: "0.0.9" });
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /v0\.0\.9 .*older than .*floor v0\.1\.0/);
+});
+
+test("a firmware that reports no version warns 'unknown', never assuming compatible", async () => {
+  const warns = await collectVersionWarnings({});
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /did not report a version/);
+});
+
+test("the handshake warns once per link, not once per poll", async () => {
+  const logs: string[] = [];
+  const { bridge, transport, start } = makeBridge({}, {
+    onLog: (level, message) => { if (level === "warn") logs.push(message); },
+  });
+  await start();
+  for (let i = 0; i < 3; i++) {
+    transport.fromDevice({ ack: "status", ok: true, data: { name: "P", version: "0.0.9" } });
+    await tick();
+  }
+  assert.equal(logs.filter((m) => m.includes("version")).length, 1, "same warning on every beat buries the useful line");
   await bridge.stop();
 });

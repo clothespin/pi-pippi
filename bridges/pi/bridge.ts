@@ -28,6 +28,7 @@ import {
   type TurnEvent,
   type UsageInfo,
   clampSnapshot,
+  compareVersions,
   encodeLine,
   encodeSnapshot,
   encodeTurn,
@@ -38,6 +39,7 @@ import {
   truncateBytes,
   MAX_ENTRIES,
   MAX_PROMPT_HINT_BYTES,
+  MIN_FIRMWARE_VERSION,
 } from "./protocol.ts";
 import { ClaimBoard, type Verdict } from "./claims.ts";
 import type { BridgeTransport, ScanResult, TransportState } from "./transport.ts";
@@ -268,6 +270,10 @@ export interface DeviceStatus {
   name?: string;
   owner?: string;
   sec?: boolean;
+  /** The firmware's release stamp; the compatibility handshake's answer. */
+  version?: string;
+  /** The git-describe build beneath the release stamp, when the firmware has one. */
+  build?: string;
   bat?: { pct?: number; mV?: number; mA?: number; usb?: boolean };
   sys?: { up?: number; heap?: number; fsFree?: number; fsTotal?: number };
   stats?: { appr?: number; deny?: number; vel?: number; nap?: number; lvl?: number };
@@ -372,6 +378,7 @@ export class PippiBridge {
   private dirty = false;
   private lastSnapshotAt = 0;
   private lastStatus?: DeviceStatus;
+  private versionChecked = false;
   private unsubscribe?: () => void;
 
   /**
@@ -1075,6 +1082,7 @@ export class PippiBridge {
       if (this.linkUp) return;
       this.linkUp = true;
       this.everLinkUp = true;
+      this.versionChecked = false;
       this.claimFailedAt = 0;
       this.lastClaimError = "";
       this.displaced = false;
@@ -1353,6 +1361,28 @@ export class PippiBridge {
     if (!ack.ok) return undefined;
     const status = { ...(ack.data as Record<string, unknown> | undefined), at: Date.now() } as DeviceStatus;
     this.lastStatus = status;
+    // The compatibility handshake (REFERENCE.md): the first status ack after a
+    // connect names the firmware, and we compare it against the floor this
+    // bridge was tested against. Once per link, because the poll repeats every
+    // couple of seconds and the same warning on every beat is noise that
+    // buries the one useful line.
+    if (this.linkUp && !this.versionChecked) {
+      this.versionChecked = true;
+      const cmp = typeof status.version === "string"
+        ? compareVersions(status.version, MIN_FIRMWARE_VERSION)
+        : null;
+      if (cmp === null) {
+        this.events.onLog?.(
+          "warn",
+          `firmware did not report a version; expected at least v${MIN_FIRMWARE_VERSION} -- treating it as unknown, not compatible`,
+        );
+      } else if (cmp < 0) {
+        this.events.onLog?.(
+          "warn",
+          `firmware version v${status.version} is older than this bridge's floor v${MIN_FIRMWARE_VERSION}; fields may go missing`,
+        );
+      }
+    }
     this.events.onStatus?.(status);
     return status;
   }
