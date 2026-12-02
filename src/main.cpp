@@ -1348,22 +1348,30 @@ static void drawProviderBadge() {
 // PHASE_NONE -- no bridge, an older bridge, or a response that finished -- is neither
 // lamp lit, never both.
 //
-// The dim value is the active one at a sixteenth of its saturation, which on this panel
-// is a near white: 239,255,239 against 0,255,0 for green, 255,251,239 against 255,191,0
-// for amber. That is bright for an off lamp, and deliberate -- the pair stays legible as
-// a pair when idle, rather than a block appearing and disappearing in the middle of the
-// screen -- but it is the kind of choice worth stating in numbers: idle lamps cost 400
-// near-white pixels on a panel whose pet lights 3,100.
+// The dim value is the active one at a sixteenth of its BRIGHTNESS, not of its saturation.
+// That distinction was learned from the panel: a sixteenth of the saturation at full value
+// is rgb(239,255,239) for green and rgb(255,251,239) for amber, which is to say two almost
+// white blocks — desaturating a light walks it toward white, so the idle pair did not read
+// as a dimmed pair at all. Taking the sixteenth from the value instead keeps the hue and
+// drops the luminance by an order of magnitude:
+//   green  lit 0x07E0 = rgb(0,255,0)    dim 0x0080 = rgb(0,16,0)     luma 150 -> 9
+//   amber  lit 0xFDE0 = rgb(255,191,0)  dim 0x1060 = rgb(16,12,0)    luma 188 -> 12
+// Amber's green channel rounds on the way into 565 (12 -> 8 -> 0), a hue shift of a few
+// degrees that 6-bit green cannot avoid at this brightness. If the idle lamps turn out too
+// faint for a lit desk, the lever is the divisor, not the saturation: an eighth gives
+// 0x0100 and 0x20C0 at luma 19 and 24.
 static void drawActivityLamps() {
   if (!BOARD_HAS_TOUCH) return;   // the narrow panel has no gutter to put them in
-  const bool decoding  = tama.phase == PHASE_DECODE;
+  const bool decoding   = tama.phase == PHASE_DECODE;
   const bool prefilling = tama.phase == PHASE_PREFILL;
-  spr.fillRect(LAMP_X, LAMP_DECODE_Y,  LAMP_SIZE, LAMP_SIZE, decoding   ? 0x07E0 : 0xEFFD);
-  spr.fillRect(LAMP_X, LAMP_PREFILL_Y, LAMP_SIZE, LAMP_SIZE, prefilling ? 0xFDE0 : 0xFFDD);
+  spr.fillRect(LAMP_X, LAMP_DECODE_Y,  LAMP_SIZE, LAMP_SIZE, decoding   ? 0x07E0 : 0x0080);
+  spr.fillRect(LAMP_X, LAMP_PREFILL_Y, LAMP_SIZE, LAMP_SIZE, prefilling ? 0xFDE0 : 0x1060);
 }
 
 void drawHUD() {
-  if (tama.promptId[0]) { drawApproval(); return; }  const Palette& p = characterPalette();
+  if (tama.promptId[0]) { drawApproval(); return; }
+
+  const Palette& p = characterPalette();
   // The pet lives in the upper HOME_H and nothing else is drawn under it, so the
   // transcript takes the rest of the panel -- twelve rows on either supported
   // board -- instead of the three it used to claim, with a black band between the
