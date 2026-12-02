@@ -123,7 +123,7 @@ void boardPowerOff() {
 }
 
 // ──────────────────────────── touch ────────────────────────────────────
-#if defined (BUDDY_CORE2)
+#if defined (PIPPI_CORE2)
 namespace {
 struct TouchTrack {
   bool     active  = false;
@@ -235,7 +235,7 @@ int boardGauge(M5Canvas& c, int x, int y, int value, int max,
   if (max <= 0) return x;
   if (value < 0) value = 0;
   if (value > max) value = max;
-#if defined(BUDDY_CORE2)
+#if defined(PIPPI_CORE2)
   const int CW = 9, CH = 6, GAP = 2;
 #else
   const int CW = 7, CH = 5, GAP = 3;

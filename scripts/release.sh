@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# The release gate for the desk buddy, and the only thing allowed to bump its
+# The release gate for the desk pippi, and the only thing allowed to bump its
 # version.
 #
 #   scripts/release.sh                      same as --check
@@ -44,7 +44,7 @@ bad() {
 step() {
   _step_logged=0
   if [[ $1 != done ]]; then printf '\n\033[1m%s\033[0m\n' "$1"; fi
-  LOG=$(mktemp "${TMPDIR:-/tmp}/buddy-release-XXXXXX"); KEEP_LOGS+=("$LOG")
+  LOG=$(mktemp "${TMPDIR:-/tmp}/pippi-release-XXXXXX"); KEEP_LOGS+=("$LOG")
 }
 run()  { printf '$ %s\n' "$*" >> "$LOG"; }
 
@@ -56,7 +56,7 @@ die() { printf '\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
 # of bug reports that eats a week.
 file_version() {
   case $1 in
-    firmware) sed -n 's/.*define BUDDY_VERSION "\(.*\)".*/\1/p' src/version.h ;;
+    firmware) sed -n 's/.*define PIPPI_VERSION "\(.*\)".*/\1/p' src/version.h ;;
     bridge)   node -p "require('./bridges/pi/package.json').version" ;;
   esac
 }
@@ -184,7 +184,7 @@ PY
       # The readback ships in the same binary the gate just built, so every visual
       # claim about a release can be photographed on the release itself. This asserts
       # the hooks are PRESENT: their absence means capture.cpp went back behind
-      # -DBUDDY_CAPTURE, and the firmware under test would again be a different
+      # -DPIPPI_CAPTURE, and the firmware under test would again be a different
       # program from the one on the desk. (The [lamp] flip probe stays behind that
       # flag — it is a log line, not a capability.)
       shots=$(strings ".pio/build/$env/firmware.bin" | grep -c '\[shot\]' || true)
@@ -227,13 +227,13 @@ bump() {
 
   # Both files, or neither: sed on the one line that holds the firmware's stamp, and
   # node on the JSON so its formatting survives.
-  sed -i "s/^#define BUDDY_VERSION \".*\"/#define BUDDY_VERSION \"$after\"/" src/version.h
+  sed -i "s/^#define PIPPI_VERSION \".*\"/#define PIPPI_VERSION \"$after\"/" src/version.h
   ( cd bridges/pi && npm version "$part" --no-git-tag-version --allow-same-version=false >/dev/null ) \
-    || { sed -i "s/^#define BUDDY_VERSION \".*\"/#define BUDDY_VERSION \"$before\"/" src/version.h; die "npm version failed; firmware stamp restored to $before"; }
+    || { sed -i "s/^#define PIPPI_VERSION \".*\"/#define PIPPI_VERSION \"$before\"/" src/version.h; die "npm version failed; firmware stamp restored to $before"; }
 
   echo "version $before -> $after, checking before committing..."
   if ! check; then
-    sed -i "s/^#define BUDDY_VERSION \".*\"/#define BUDDY_VERSION \"$before\"/" src/version.h
+    sed -i "s/^#define PIPPI_VERSION \".*\"/#define PIPPI_VERSION \"$before\"/" src/version.h
     ( cd bridges/pi && npm version "$before" --no-git-tag-version --allow-same-version=true >/dev/null )
     die "release $after did not pass its own gate; both versions rolled back to $before"
   fi
@@ -243,7 +243,7 @@ bump() {
 
 Two files, one version: src/version.h is what the panel prints on its boot line
 and bridges/pi/package.json is what the bridge installs as. Bumped together, because a
-desk buddy and a bridge that each believe a different release number is a bug report
+desk pippi and a bridge that each believe a different release number is a bug report
 nobody can reproduce."
   git tag "v$after"
   echo

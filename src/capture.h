@@ -2,7 +2,7 @@
 
 // Reading the panel back over USB, on every build.
 //
-// It used to hide behind -DBUDDY_CAPTURE, on the theory that a window into the
+// It used to hide behind -DPIPPI_CAPTURE, on the theory that a window into the
 // glass is not a feature of the pet. That made the firmware you test a different
 // binary from the firmware you ship -- the one thing this repo keeps getting burnt
 // by, since a claim about the release build can then never be measured on it. The

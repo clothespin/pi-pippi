@@ -1,5 +1,5 @@
-#include "../buddy.h"
-#include "../buddy_common.h"
+#include "../pippi.h"
+#include "../pippi_common.h"
 #include <M5Unified.h>
 #include <string.h>
 
@@ -25,21 +25,21 @@ static void doSleep(uint32_t t) {
     5,0,1,0
   };
   uint8_t beat = (t / 5) % sizeof(SEQ);
-  buddyPrintSprite(P[SEQ[beat]], 5, 0, 0xC618);
+  pippiPrintSprite(P[SEQ[beat]], 5, 0, 0xC618);
 
   // Z particles drift up-right (low power beeps)
   int p1 = (t)     % 10;
   int p2 = (t + 4) % 10;
   int p3 = (t + 7) % 10;
-  buddySetColor(BUDDY_DIM);
-  buddySetCursor(BUDDY_X_CENTER + 20 + p1, BUDDY_Y_OVERLAY + 18 - p1 * 2);
-  buddyPrint("z");
-  buddySetColor(BUDDY_CYAN);
-  buddySetCursor(BUDDY_X_CENTER + 26 + p2, BUDDY_Y_OVERLAY + 14 - p2);
-  buddyPrint("Z");
-  buddySetColor(BUDDY_DIM);
-  buddySetCursor(BUDDY_X_CENTER + 16 + p3 / 2, BUDDY_Y_OVERLAY + 10 - p3 / 2);
-  buddyPrint("z");
+  pippiSetColor(PIPPI_DIM);
+  pippiSetCursor(PIPPI_X_CENTER + 20 + p1, PIPPI_Y_OVERLAY + 18 - p1 * 2);
+  pippiPrint("z");
+  pippiSetColor(PIPPI_CYAN);
+  pippiSetCursor(PIPPI_X_CENTER + 26 + p2, PIPPI_Y_OVERLAY + 14 - p2);
+  pippiPrint("Z");
+  pippiSetColor(PIPPI_DIM);
+  pippiSetCursor(PIPPI_X_CENTER + 16 + p3 / 2, PIPPI_Y_OVERLAY + 10 - p3 / 2);
+  pippiPrint("z");
 }
 
 // ─── IDLE ───  ~14s cycle, 10 poses with stiff mechanical motion
@@ -65,13 +65,13 @@ static void doIdle(uint32_t t) {
     9,9,0,3,0
   };
   uint8_t beat = (t / 5) % sizeof(SEQ);
-  buddyPrintSprite(P[SEQ[beat]], 5, 0, 0xC618);
+  pippiPrintSprite(P[SEQ[beat]], 5, 0, 0xC618);
 
   // Antenna LED blink
   if ((t / 4) & 1) {
-    buddySetColor(BUDDY_RED);
-    buddySetCursor(BUDDY_X_CENTER - 1, BUDDY_Y_BASE - 4);
-    buddyPrint(".");
+    pippiSetColor(PIPPI_RED);
+    pippiSetCursor(PIPPI_X_CENTER - 1, PIPPI_Y_BASE - 4);
+    pippiPrint(".");
   }
 }
 
@@ -89,13 +89,13 @@ static void doBusy(uint32_t t) {
     0,1,0,1,0,1, 2,2, 0,1,0,1, 3,3, 2,4, 0,1,0,1, 5
   };
   uint8_t beat = (t / 5) % sizeof(SEQ);
-  buddyPrintSprite(P[SEQ[beat]], 5, 0, 0xC618);
+  pippiPrintSprite(P[SEQ[beat]], 5, 0, 0xC618);
 
   // Binary stream cycling next to body
   static const char* const BITS[] = { "1  ", "10 ", "101", "010", "10 ", "1  " };
-  buddySetColor(BUDDY_GREEN);
-  buddySetCursor(BUDDY_X_CENTER + 22, BUDDY_Y_OVERLAY + 14);
-  buddyPrint(BITS[t % 6]);
+  pippiSetColor(PIPPI_GREEN);
+  pippiSetCursor(PIPPI_X_CENTER + 22, PIPPI_Y_OVERLAY + 14);
+  pippiPrint(BITS[t % 6]);
 }
 
 // ─── ATTENTION ───  ~8s cycle, 6 poses + ! pulse
@@ -114,23 +114,23 @@ static void doAttention(uint32_t t) {
   uint8_t beat = (t / 5) % sizeof(SEQ);
   uint8_t pose = SEQ[beat];
   int xOff = (pose == 4) ? ((t & 1) ? 1 : -1) : 0;
-  buddyPrintSprite(P[pose], 5, 0, 0xC618, xOff);
+  pippiPrintSprite(P[pose], 5, 0, 0xC618, xOff);
 
   // Pulsing exclamations and warning lights
   if ((t / 2) & 1) {
-    buddySetColor(BUDDY_YEL);
-    buddySetCursor(BUDDY_X_CENTER - 6, BUDDY_Y_OVERLAY);
-    buddyPrint("!");
+    pippiSetColor(PIPPI_YEL);
+    pippiSetCursor(PIPPI_X_CENTER - 6, PIPPI_Y_OVERLAY);
+    pippiPrint("!");
   }
   if ((t / 3) & 1) {
-    buddySetColor(BUDDY_RED);
-    buddySetCursor(BUDDY_X_CENTER + 6, BUDDY_Y_OVERLAY + 4);
-    buddyPrint("!");
+    pippiSetColor(PIPPI_RED);
+    pippiSetCursor(PIPPI_X_CENTER + 6, PIPPI_Y_OVERLAY + 4);
+    pippiPrint("!");
   }
   if ((t / 2) & 1) {
-    buddySetColor(BUDDY_RED);
-    buddySetCursor(BUDDY_X_CENTER - 1, BUDDY_Y_BASE - 4);
-    buddyPrint("*");
+    pippiSetColor(PIPPI_RED);
+    pippiSetCursor(PIPPI_X_CENTER - 1, PIPPI_Y_BASE - 4);
+    pippiPrint("*");
   }
 }
 
@@ -147,18 +147,18 @@ static void doCelebrate(uint32_t t) {
   static const uint8_t SEQ[] = { 0,1,2,1,0, 3,4,3,4, 0,1,2,1,0, 5,5 };
   static const int8_t Y_SHIFT[] = { 0,-3,-6,-3,0, 0,0,0,0, 0,-3,-6,-3,0, 0,0 };
   uint8_t beat = (t / 3) % sizeof(SEQ);
-  buddyPrintSprite(P[SEQ[beat]], 5, Y_SHIFT[beat], 0xC618);
+  pippiPrintSprite(P[SEQ[beat]], 5, Y_SHIFT[beat], 0xC618);
 
   // Sparks and bolts shooting out
-  static const uint16_t cols[] = { BUDDY_YEL, BUDDY_CYAN, BUDDY_GREEN, BUDDY_WHITE, BUDDY_PURPLE };
+  static const uint16_t cols[] = { PIPPI_YEL, PIPPI_CYAN, PIPPI_GREEN, PIPPI_WHITE, PIPPI_PURPLE };
   for (int i = 0; i < 6; i++) {
     int phase = (t * 2 + i * 11) % 22;
-    int x = BUDDY_X_CENTER - 36 + i * 14;
-    int y = BUDDY_Y_OVERLAY - 6 + phase;
-    if (y > BUDDY_Y_BASE + 20 || y < 0) continue;
-    buddySetColor(cols[i % 5]);
-    buddySetCursor(x, y);
-    buddyPrint((i + (int)(t/2)) & 1 ? "+" : "*");
+    int x = PIPPI_X_CENTER - 36 + i * 14;
+    int y = PIPPI_Y_OVERLAY - 6 + phase;
+    if (y > PIPPI_Y_BASE + 20 || y < 0) continue;
+    pippiSetColor(cols[i % 5]);
+    pippiSetCursor(x, y);
+    pippiPrint((i + (int)(t/2)) & 1 ? "+" : "*");
   }
 }
 
@@ -174,19 +174,19 @@ static void doDizzy(uint32_t t) {
   static const uint8_t SEQ[] = { 0,1,0,1, 2,3, 0,1,0,1, 4,4, 2,3 };
   static const int8_t X_SHIFT[] = { -3,3,-3,3, 0,0, -3,3,-3,3, 0,0, 0,0 };
   uint8_t beat = (t / 4) % sizeof(SEQ);
-  buddyPrintSprite(P[SEQ[beat]], 5, 0, 0xC618, X_SHIFT[beat]);
+  pippiPrintSprite(P[SEQ[beat]], 5, 0, 0xC618, X_SHIFT[beat]);
 
   // Orbiting error symbols
   static const int8_t OX[] = { 0, 5, 7, 5, 0, -5, -7, -5 };
   static const int8_t OY[] = { -5, -3, 0, 3, 5, 3, 0, -3 };
   uint8_t p1 = t % 8;
   uint8_t p2 = (t + 4) % 8;
-  buddySetColor(BUDDY_YEL);
-  buddySetCursor(BUDDY_X_CENTER + OX[p1] - 2, BUDDY_Y_OVERLAY + 6 + OY[p1]);
-  buddyPrint("?");
-  buddySetColor(BUDDY_RED);
-  buddySetCursor(BUDDY_X_CENTER + OX[p2] - 2, BUDDY_Y_OVERLAY + 6 + OY[p2]);
-  buddyPrint("x");
+  pippiSetColor(PIPPI_YEL);
+  pippiSetCursor(PIPPI_X_CENTER + OX[p1] - 2, PIPPI_Y_OVERLAY + 6 + OY[p1]);
+  pippiPrint("?");
+  pippiSetColor(PIPPI_RED);
+  pippiSetCursor(PIPPI_X_CENTER + OX[p2] - 2, PIPPI_Y_OVERLAY + 6 + OY[p2]);
+  pippiPrint("x");
 }
 
 // ─── HEART ───  ~10s cycle, 5 poses + rising heart stream
@@ -203,16 +203,16 @@ static void doHeart(uint32_t t) {
   };
   static const int8_t Y_BOB[] = { 0,-1,0,-1, 0,-1,0, -1,0,0, -1,0,0,0, -1,0,-1,0, -1,0 };
   uint8_t beat = (t / 5) % sizeof(SEQ);
-  buddyPrintSprite(P[SEQ[beat]], 5, Y_BOB[beat], 0xC618);
+  pippiPrintSprite(P[SEQ[beat]], 5, Y_BOB[beat], 0xC618);
 
-  buddySetColor(BUDDY_HEART);
+  pippiSetColor(PIPPI_HEART);
   for (int i = 0; i < 5; i++) {
     int phase = (t + i * 4) % 16;
-    int y = BUDDY_Y_OVERLAY + 16 - phase;
-    if (y < -2 || y > BUDDY_Y_BASE) continue;
-    int x = BUDDY_X_CENTER - 20 + i * 8 + ((phase / 3) & 1) * 2 - 1;
-    buddySetCursor(x, y);
-    buddyPrint("v");
+    int y = PIPPI_Y_OVERLAY + 16 - phase;
+    if (y < -2 || y > PIPPI_Y_BASE) continue;
+    int x = PIPPI_X_CENTER - 20 + i * 8 + ((phase / 3) & 1) * 2 - 1;
+    pippiSetCursor(x, y);
+    pippiPrint("v");
   }
 }
 

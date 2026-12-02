@@ -16,10 +16,10 @@
 // also what M5Unified/M5GFX key their own Core2 setup off, so the three can
 // never disagree about which board is being built.
 #if defined (ARDUINO_M5STACK_Core2)
-  #define BUDDY_CORE2 1
+  #define PIPPI_CORE2 1
 #endif
 
-#if defined (BUDDY_CORE2)
+#if defined (PIPPI_CORE2)
   // M5Stack Core2: ESP32-D0WDQ6, 320x240 ILI9342C/E (rotation 0 = landscape),
   // FT6336U touch on internal I2C, AXP192 (or AXP2101 on Core2 v1.1) PMIC,
   // BM8563 RTC, MPU9250 IMU, NS4168 speaker, three physical front buttons
@@ -273,7 +273,7 @@ enum HitId : uint8_t {
   HIT_RESET,    // payload = item index
   HIT_APPROVE,
   HIT_DENY,
-  HIT_ART,           // the buddy area: tap = "A", swipe = page
+  HIT_ART,           // the pippi area: tap = "A", swipe = page
 };
 
 struct HotRect {

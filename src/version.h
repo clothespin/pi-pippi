@@ -12,4 +12,4 @@
 // package.json together, and its --check fails the release if the two ever disagree --
 // a bridge and a panel that think they are different releases is exactly the pair of
 // bug reports that wastes a week.
-#define BUDDY_VERSION "0.1.0"
+#define PIPPI_VERSION "0.1.0"

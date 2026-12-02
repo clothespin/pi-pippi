@@ -468,7 +468,7 @@ inline void dataPoll(TamaState* out) {
     out->phase      = PHASE_NONE;
     // The transcript and a pending question freeze worse than a gauge does, because
     // they are the two things that look like a conversation. Measured on a desk: the
-    // machine running the bridge was powered off, and the buddy went on showing
+    // machine running the bridge was powered off, and the pippi went on showing
     // yesterday's tool calls beside a permission request nobody was going to answer.
     // `inPrompt` is `promptId[0] && !responseSent`, so a prompt that outlives its
     // bridge holds the approval overlay up forever, keeps `inPrompt` true -- which is

@@ -4,7 +4,7 @@
 #include "ble_bridge.h"
 #include "board.h"   // W/H, BOARD_* flags, power/brightness/touch wrappers
 #include "data.h"
-#include "buddy.h"
+#include "pippi.h"
 #include "provider_badges.h"   // generated art: the provider's mark beside the pet
 #include "version.h"          // the stamp on the boot line, bumped by scripts/release.sh
 
@@ -66,26 +66,26 @@ bool     dimmed = false;
 bool     screenOff = false;
 bool     swallowBtnA = false;
 bool     swallowBtnB = false;
-bool     buddyMode = false;
+bool     pippiMode = false;
 bool     gifAvailable = false;
 const uint8_t SPECIES_GIF = 0xFF;   // species NVS sentinel: use the installed GIF
 
 // Cycle GIF (if installed) → ASCII species 0..N-1 → GIF. Persisted to the
 // existing "species" NVS key; 0xFF means GIF mode.
 static void nextPet() {
-  uint8_t n = buddySpeciesCount();
-  if (!buddyMode) {                          // GIF → species 0
-    buddyMode = true;
-    buddySetSpeciesIdx(0);
+  uint8_t n = pippiSpeciesCount();
+  if (!pippiMode) {                          // GIF → species 0
+    pippiMode = true;
+    pippiSetSpeciesIdx(0);
     speciesIdxSave(0);
-  } else if (buddySpeciesIdx() + 1 >= n && gifAvailable) {  // last species → GIF
-    buddyMode = false;
+  } else if (pippiSpeciesIdx() + 1 >= n && gifAvailable) {  // last species → GIF
+    pippiMode = false;
     speciesIdxSave(SPECIES_GIF);
   } else {                                   // species i → species i+1
-    buddyNextSpecies();
+    pippiNextSpecies();
   }
   characterInvalidate();
-  if (buddyMode) buddyInvalidate();
+  if (pippiMode) pippiInvalidate();
 }
 uint32_t wakeTransitionUntil = 0;
 const uint32_t SCREEN_OFF_MS = 30000;
@@ -162,7 +162,7 @@ const uint8_t INFO_PG_CREDITS = 5;
 void applyDisplayMode() {
   bool peek = displayMode != DISP_NORMAL;
   characterSetPeek(peek);
-  buddySetPeek(peek);
+  pippiSetPeek(peek);
   // Clear the whole sprite on mode switch. drawInfo/drawPet clear their
   // own regions when they run, but when you switch FROM info/pet TO normal,
   // those functions stop running and their stale pixels stay behind. Full
@@ -262,7 +262,7 @@ static void applyReset(uint8_t idx) {
     // factory reset: NVS namespace wipe + filesystem format + BLE bonds.
     // Clears stats, owner, petname, species, settings, GIF characters,
     // and any stored LTKs so the next desktop has to re-pair.
-    _prefs.begin("buddy", false);
+    _prefs.begin("pippi", false);
     _prefs.clear();
     _prefs.end();
     LittleFS.format();
@@ -336,8 +336,8 @@ static void drawSettings() {
       spr.print(BOARD_PORTRAIT_PANEL ? RN[s.clockRot]
                                      : WIDE[s.clockRot > 1 ? 0 : s.clockRot]);
     } else if (i == 7) {
-      uint8_t total = buddySpeciesCount() + (gifAvailable ? 1 : 0);
-      uint8_t pos   = buddyMode ? buddySpeciesIdx() + 1 : total;
+      uint8_t total = pippiSpeciesCount() + (gifAvailable ? 1 : 0);
+      uint8_t pos   = pippiMode ? pippiSpeciesIdx() + 1 : total;
       spr.printf("%u/%u", pos, total);
     }
   }
@@ -521,7 +521,7 @@ static void drawClock() {
 
   if (clockOrient == 0) {
     paintedOrient = 0;
-    // Bottom half — buddy naturally lives at y=0..82, GIF peeks at top
+    // Bottom half — pippi naturally lives at y=0..82, GIF peeks at top
     // via peek mode. Clearing from 90 leaves both untouched.
     spr.fillRect(0, 90, W, H - 90, p.bg);
     spr.setTextDatum(MC_DATUM);
@@ -569,18 +569,18 @@ static void drawClock() {
   }
 
   // Pet on left at 5 fps. Clear includes the overlay-particle zone above
-  // the body (y<30) — species draw Zzz/hearts there via BUDDY_Y_OVERLAY=6
+  // the body (y<30) — species draw Zzz/hearts there via PIPPI_Y_OVERLAY=6
   // which doesn't go through _yb, so the box has to cover it.
   static uint32_t lastPetTick = 0;
   if (millis() - lastPetTick >= 200) {
     lastPetTick = millis();
-    if (buddyMode) {
+    if (pippiMode) {
       // ASCII glyphs don't self-clear; wipe the box each tick. Species
-      // hardcode BUDDY_X_CENTER=67 / BUDDY_Y_OVERLAY=6 for particles so
+      // hardcode PIPPI_X_CENTER=67 / PIPPI_Y_OVERLAY=6 for particles so
       // keep portrait coords and just swap the surface — pet lands
       // upper-left of landscape, which is where we want it anyway.
       M5.Lcd.fillRect(0, 0, 115, 90, p.bg);
-      buddyRenderTo(&M5.Lcd, activeState);
+      pippiRenderTo(&M5.Lcd, activeState);
     } else {
       // Full-frame GIFs paint every pixel (transparent → pal.bg), so a
       // per-tick clear just adds a visible black flash between wipe and
@@ -596,7 +596,7 @@ static void drawClock() {
 PersonaState derive(const TamaState& s) {
   // Nobody to be busy for is not the same as nothing to do, and drawing it the same
   // way was the complaint: after the machine running the bridge was shut down, the
-  // buddy sat in the same idle it wears when it is attached and bored, so the one
+  // pippi sat in the same idle it wears when it is attached and bored, so the one
   // state a person can act on was indistinguishable from the one they cannot. This
   // is `dataConnected()`, which is thirty seconds of silence -- the bridge keeps a
   // live link fed every ten seconds, so silence that long is the link being gone,
@@ -841,7 +841,7 @@ void drawInfo() {
       spr.setTextColor(p.textDim, p.bg);
       ln(" pi install");
       ln("   ./bridges/pi");
-      ln(" then /buddy scan");
+      ln(" then /pippi scan");
       y += 4;
       ln(" auto-connects via BLE");
     }
@@ -859,7 +859,7 @@ void drawInfo() {
     y += 4;
     spr.setTextColor(p.text, p.bg);
     ln("github.com/kaichen");
-    ln("m5stack-desktop-buddy");
+    ln("pi-pippi");
     y += 12;
     spr.setTextColor(p.textDim, p.bg);
     ln("hardware");
@@ -933,7 +933,7 @@ static void drawApproval() {
   spr.print(head);
 
   // Which pi session is asking, right-aligned on the same line: several windows
-  // can want the same buddy, and the pet answers whichever thumb hits the button.
+  // can want the same pippi, and the pet answers whichever thumb hits the button.
   // Brackets so it cannot read as part of the timer. Deliberately not sized by
   // TEXT_COLS, which counts glyphs for a 320px panel, and drawn only when it
   // still fits beside a timer that has grown wide -- a tag overlapping the clock
@@ -1430,7 +1430,7 @@ static void drawActivityLamps(uint32_t now) {
   spr.fillRect(LAMP_X, LAMP_PREFILL_Y, LAMP_SIZE, LAMP_SIZE,
                prefilling ? (bright ? 0xFDE0 : 0x1060) : 0x1060);
 
-#ifdef BUDDY_CAPTURE
+#ifdef PIPPI_CAPTURE
   // A capture build can be asked what the lamp actually did, which is the only way to
   // measure a blink: taking a picture of it resets the board, and a picture is one frame
   // of a wave. Flips only, so the log stays readable.
@@ -1598,7 +1598,7 @@ static void toggleOverlayMenu() {
 
 // Core2 touch. Buttons stay fully functional; touch adds direct access to
 // whatever is drawn (hit rects are registered by the draw code) and mirrors
-// A/B on the buddy area.
+// A/B on the pippi area.
 static void handleTouch(bool inPrompt) {
   TouchGesture g;
   if (!boardTouchPoll(g)) return;
@@ -1642,7 +1642,7 @@ void setup() {
   M5.begin(cfg);
   Serial.begin(115200);
   delay(400);    // let USB CDC re-enumerate so the "boot" print isn't lost
-  Serial.printf("[buddy] boot v%s\n", BUDDY_VERSION);
+  Serial.printf("[pippi] boot v%s\n", PIPPI_VERSION);
   M5.Lcd.setRotation(0);
   // M5Unified initializes IMU and Speaker from M5.begin() when present.
   startBt();
@@ -1651,7 +1651,7 @@ void setup() {
   statsLoad();
   settingsLoad();
   petNameLoad();
-  buddyInit();
+  pippiInit();
 
   // BLE stays always-on; s.bt is stored as a preference only.
   if (!boardCreateCanvas(spr)) {
@@ -1671,8 +1671,8 @@ void setup() {
   gifAvailable = characterLoaded();
   // species NVS: 0..N-1 = ASCII species, 0xFF = use GIF (also the default,
   // so a fresh install lands on the GIF). With no GIF installed, 0xFF falls
-  // through to buddyInit()'s clamped default.
-  buddyMode = !(gifAvailable && speciesIdxLoad() == SPECIES_GIF);
+  // through to pippiInit()'s clamped default.
+  pippiMode = !(gifAvailable && speciesIdxLoad() == SPECIES_GIF);
   applyDisplayMode();
 
   {
@@ -1690,14 +1690,14 @@ void setup() {
       spr.setTextColor(p.body, p.bg);   spr.drawString("Hello!", W/2, H/2 - 12);
       spr.setTextSize(1);
       spr.setTextColor(p.textDim, p.bg);
-      spr.drawString("a buddy appears", W/2, H/2 + 12);
+      spr.drawString("a pippi appears", W/2, H/2 + 12);
     }
     spr.setTextDatum(TL_DATUM); spr.setTextSize(1);
     spr.pushSprite(0, 0);
     delay(1800);
   }
 
-  Serial.printf("[buddy] setup done; mode=%s\n", buddyMode ? "ASCII" : "GIF");
+  Serial.printf("[pippi] setup done; mode=%s\n", pippiMode ? "ASCII" : "GIF");
 }
 
 void loop() {
@@ -1705,7 +1705,7 @@ void loop() {
   // M5Unified's Speaker manages tones non-blocking internally — no per-loop
   // update() call needed (was required by the legacy M5.Beep API).
   t++;
-  if ((t % 60) == 1) Serial.printf("[buddy] loop t=%lu state=%d mode=%d\n", (unsigned long)t, activeState, buddyMode);
+  if ((t % 60) == 1) Serial.printf("[pippi] loop t=%lu state=%d mode=%d\n", (unsigned long)t, activeState, pippiMode);
   uint32_t now = millis();
 
   bleTick();
@@ -1786,7 +1786,7 @@ void loop() {
       menuOpen = settingsOpen = resetOpen = false;
       applyDisplayMode();
       characterInvalidate();
-      if (buddyMode) buddyInvalidate();
+      if (pippiMode) pippiInvalidate();
     }
   }
 
@@ -1866,7 +1866,7 @@ void loop() {
     if (clocking && !landscapeClock) characterSetPeek(true);
     else applyDisplayMode();
     characterInvalidate();
-    if (buddyMode) buddyInvalidate();
+    if (pippiMode) pippiInvalidate();
     wasClocking = clocking;
     wasLandscape = landscapeClock;
   }
@@ -1893,8 +1893,8 @@ void loop() {
   if (napping || screenOff || landscapeClock) {
     // skip sprite render — face-down, powered off, or landscape clock
     // (which draws direct-to-LCD below)
-  } else if (buddyMode) {
-    buddyTick(activeState);
+  } else if (pippiMode) {
+    pippiTick(activeState);
   } else if (characterLoaded()) {
     characterSetState(activeState);
     characterTick();
@@ -1921,9 +1921,9 @@ void loop() {
     }
   }
   // Touch targets are rebuilt with the frame: the whole panel is tappable
-  // ("tap the buddy" == "A") and the overlays register their own rows on top,
+  // ("tap the pippi" == "A") and the overlays register their own rows on top,
   // which win because hotHit() walks back to front. This happens on every
-  // branch, not just the buddy one: if the clock screen left the registry
+  // branch, not just the pippi one: if the clock screen left the registry
   // alone, the last normal frame's approve/deny rects would still be live
   // under a screen that shows no buttons at all.
   hotReset();

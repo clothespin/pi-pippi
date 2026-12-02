@@ -91,12 +91,12 @@ inline bool xferCommand(JsonDocument& doc) {
   }
 
   if (strcmp(cmd, "species") == 0) {
-    extern bool buddyMode, gifAvailable;
-    extern void buddySetSpeciesIdx(uint8_t);
+    extern bool pippiMode, gifAvailable;
+    extern void pippiSetSpeciesIdx(uint8_t);
     uint8_t idx = doc["idx"] | 0xFF;
     speciesIdxSave(idx);
-    buddyMode = !(gifAvailable && idx == 0xFF);
-    if (buddyMode) buddySetSpeciesIdx(idx);
+    pippiMode = !(gifAvailable && idx == 0xFF);
+    if (pippiMode) pippiSetSpeciesIdx(idx);
     _xAck("species", true);
     return true;
   }
@@ -249,8 +249,8 @@ inline bool xferCommand(JsonDocument& doc) {
   if (strcmp(cmd, "char_end") == 0) {
     _xActive = false;
     bool ok = characterInit(_xCharName);
-    extern bool buddyMode, gifAvailable;
-    if (ok) { buddyMode = false; gifAvailable = true; speciesIdxSave(0xFF); }
+    extern bool pippiMode, gifAvailable;
+    if (ok) { pippiMode = false; gifAvailable = true; speciesIdxSave(0xFF); }
     _xAck("char_end", ok);
     return true;
   }

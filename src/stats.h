@@ -23,11 +23,16 @@ struct Stats {
 };
 
 static Stats _stats;
+// The NVS namespace is a storage key, not a brand: renaming it to "pippi"
+// silently zeroes the persisted owner, pet name, stats and settings on every
+// device, because NVS finds no namespace by the new name and starts empty.
+// The visible rename therefore leaves this string alone.
+static const char NVS_NS[] = "buddy";
 static Preferences _prefs;
 static bool _dirty = false;
 
 inline void statsLoad() {
-  _prefs.begin("buddy", true);
+  _prefs.begin(NVS_NS, true);
   _stats.napSeconds = _prefs.getUInt("nap", 0);
   _stats.approvals  = _prefs.getUShort("appr", 0);
   _stats.denials    = _prefs.getUShort("deny", 0);
@@ -47,7 +52,7 @@ inline void statsLoad() {
 
 inline void statsSave() {
   if (!_dirty) return;
-  _prefs.begin("buddy", false);
+  _prefs.begin(NVS_NS, false);
   _prefs.putUInt("nap", _stats.napSeconds);
   _prefs.putUShort("appr", _stats.approvals);
   _prefs.putUShort("deny", _stats.denials);
@@ -190,7 +195,7 @@ struct Settings {
 static Settings _settings = { true, true, false, true, true, 0 };
 
 inline void settingsLoad() {
-  _prefs.begin("buddy", true);
+  _prefs.begin(NVS_NS, true);
   _settings.sound = _prefs.getBool("s_snd", true);
   _settings.bt    = _prefs.getBool("s_bt",  true);
   _settings.wifi  = _prefs.getBool("s_wifi",false);
@@ -202,7 +207,7 @@ inline void settingsLoad() {
 }
 
 inline void settingsSave() {
-  _prefs.begin("buddy", false);
+  _prefs.begin(NVS_NS, false);
   _prefs.putBool("s_snd", _settings.sound);
   _prefs.putBool("s_bt",  _settings.bt);
   _prefs.putBool("s_wifi",_settings.wifi);
@@ -212,11 +217,11 @@ inline void settingsSave() {
   _prefs.end();
 }
 
-static char _petName[24] = "Buddy";
+static char _petName[24] = "Pippi";
 static char _ownerName[32] = "";
 
 inline void petNameLoad() {
-  _prefs.begin("buddy", true);
+  _prefs.begin(NVS_NS, true);
   _prefs.getString("petname", _petName, sizeof(_petName));
   _prefs.getString("owner", _ownerName, sizeof(_ownerName));
   _prefs.end();
@@ -236,7 +241,7 @@ static void _safeCopy(char* dst, size_t dstLen, const char* src) {
 
 inline void petNameSet(const char* name) {
   _safeCopy(_petName, sizeof(_petName), name);
-  _prefs.begin("buddy", false);
+  _prefs.begin(NVS_NS, false);
   _prefs.putString("petname", _petName);
   _prefs.end();
 }
@@ -245,7 +250,7 @@ inline const char* petName() { return _petName; }
 
 inline void ownerSet(const char* name) {
   _safeCopy(_ownerName, sizeof(_ownerName), name);
-  _prefs.begin("buddy", false);
+  _prefs.begin(NVS_NS, false);
   _prefs.putString("owner", _ownerName);
   _prefs.end();
 }
@@ -253,14 +258,14 @@ inline void ownerSet(const char* name) {
 inline const char* ownerName() { return _ownerName; }
 
 inline uint8_t speciesIdxLoad() {
-  _prefs.begin("buddy", true);
+  _prefs.begin(NVS_NS, true);
   uint8_t v = _prefs.getUChar("species", 0xFF);
   _prefs.end();
   return v;
 }
 
 inline void speciesIdxSave(uint8_t idx) {
-  _prefs.begin("buddy", false);
+  _prefs.begin(NVS_NS, false);
   _prefs.putUChar("species", idx);
   _prefs.end();
 }
