@@ -372,6 +372,36 @@ seconds while a request went unanswered, which turned a steady condition into a
 repeating noise; a request is now heard once on arrival and once if it goes away
 unanswered, and the silence in between means nothing is happening.
 
+## Screenshots
+
+The panel is readable, so a screenshot needs no camera and no second protocol:
+
+```
+pio run -e m5stack-core2-capture -t upload
+tools/shot.py --out /tmp/shot.png
+```
+
+`m5stack-core2-capture` is the Core2 build with `-DBUDDY_CAPTURE=1`; the two
+shipping environments contain none of it, which is deliberate. `tools/shot.py`
+opens the USB serial port, asks the pet for one frame, and writes a PNG — the whole
+320×240 readback takes 119 ms on the panel, and the frame reaches the host about 1.7 s
+later. The pixels go as fill and literal tokens on the same line the boot log uses, so
+the time follows the picture rather than the 150 KB a raw grab would cost, and a
+capture cannot corrupt anything else.
+
+Two flags exist because "it produced a picture" is not a test:
+
+- `--pattern` draws landmarks first — border, four coloured corners, crosshair — and
+  `--landmarks` then checks each one landed where the pattern puts it.
+- `--verify-rows` makes the device fingerprint every row it read *from the panel*
+  and the tool compares that against the picture it assembled. This is what caught a
+  reordering bug that produced exactly the right pixel count, a matching payload
+  checksum, and a picture of the wrong screen.
+
+Opening the port from Python resets the board; the tool notices and waits. A shell
+`echo` to the same port does not reset it, which is how the serial test commands are
+sent by hand.
+
 ## Project layout
 
 ```
@@ -385,6 +415,7 @@ src/
   provider_badges.cpp — generated provider art (tools/make_badges.py)
   data.h         — wire protocol, JSON parse
   xfer.h         — folder push receiver
+  capture.cpp    — panel readback, built only with -DBUDDY_CAPTURE
   stats.h        — NVS-backed stats, settings, owner, species choice
 characters/      — example GIF character packs
 tools/           — generators and converters

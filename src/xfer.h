@@ -73,6 +73,9 @@ void ownerSet(const char* name);
 const char* ownerName();
 #include "stats.h"
 #include <M5Unified.h>
+#ifdef BUDDY_CAPTURE
+#include "capture.h"
+#endif
 
 inline bool xferCommand(JsonDocument& doc) {
   const char* cmd = doc["cmd"];
@@ -139,6 +142,17 @@ inline bool xferCommand(JsonDocument& doc) {
     return true;
   }
 
+#ifdef BUDDY_CAPTURE
+  if (strcmp(cmd, "shot") == 0) {
+    // The ack comes first so the host can synchronise on it and then read
+    // [shot] begin / d / end off the same line without guessing where the
+    // frame starts. Blocking; see capture.h.
+    _xAck("shot", true);
+    const bool pat = (doc["pattern"] | 0) != 0;   // `| false` reads {"pattern":1} as false
+    captureStream(pat, (doc["rows"] | 0) != 0);
+    return true;
+  }
+#endif
   if (strcmp(cmd, "char_begin") == 0) {
     const char* name = doc["name"] | "pet";
     _xTotal = doc["total"] | 0;
