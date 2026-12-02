@@ -53,6 +53,19 @@ export type TransportEvent =
       holder: number | undefined;
       target?: string;
     }
+  | {
+      /**
+       * BlueZ refused the pairing this link requires, which no retry can fix: the
+       * panel threw away the long-term key this host is still presenting, so every
+       * `Connect` fails authentication the moment pairing is attempted. The panel
+       * is DisplayOnly -- it answers each attempt by printing a passkey nobody is
+       * waiting at -- so from the desk this looks like a buddy that disconnects
+       * for ever. The transport stops dialing and says what to type; a human is
+       * the only thing in the system that can delete a bond.
+       */
+      type: "bond_stale";
+      address: string;
+    }
   | { type: "log"; level: "info" | "warn" | "error"; message: string };
 
 export interface BridgeTransport {

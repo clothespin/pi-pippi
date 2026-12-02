@@ -737,3 +737,51 @@ test("Enter starts the budget over, because the human has news the loop does not
     "a claim after giving up must actually dial again",
   );
 });
+
+test("a pairing this host is not allowed to finish stops the dialing", async () => {
+  // The stale-bond case as it looks from the desk: the panel threw away its key,
+  // BlueZ is refused the instant pairing starts, and the board prints a six-digit
+  // passkey over and over to nobody. Almost every other link failure is worth
+  // retrying; this one *is* the loop, and only a human with bluetoothctl ends it.
+  const { bus, transport, events } = harness([{ address: ADDRESS, name: "Pi-99FE" }], { dialBudgetMs: 60_000 });
+  bus.connectError = "org.bluez.Error.AuthenticationFailed: Authentication failed";
+  await transport.claim(ADDRESS).catch(() => undefined);
+  const dials = () => bus.calls.filter((c) => c === "org.bluez.Device1.Connect").length;
+  assert.equal(dials(), 1, "one attempt -- a budget of a minute does not buy a second");
+  const stale = events.filter((e) => e.type === "bond_stale");
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].address, ADDRESS);
+  const errors = events.filter((e) => e.type === "log" && e.level === "error");
+  assert.equal(errors.length, 1, `one sentence, saw ${JSON.stringify(errors)}`);
+  assert.match(errors[0].message, /bluetoothctl remove 08:AA:F2:43:78:AE/);
+  assert.match(errors[0].message, /passkey the panel shows/);
+  assert.match(transport.state.error ?? "", /bluetoothctl remove/);
+  await wait(1_500);
+  assert.equal(dials(), 1, "stopping has to mean stopping");
+});
+
+test("Enter dials again, because the human may just have fixed the bond", async () => {
+  const { bus, transport } = harness([{ address: ADDRESS, name: "Pi-99FE" }], { dialBudgetMs: 60_000 });
+  bus.connectError = "org.bluez.Error.AuthenticationRejected: Pairing was rejected";
+  await transport.claim(ADDRESS).catch(() => undefined);
+  assert.equal(transport.state.connected, false);
+  bus.connectError = undefined;
+  await transport.claim(ADDRESS);
+  assert.equal(transport.state.connected, true, "stopping on a stale bond must not be permanent");
+});
+
+test("a BlueZ failure that might pass is not called a stale bond", async () => {
+  // `org.bluez.Error.Rejected` in particular is left out of the classification:
+  // GATT answers with it for reasons as transient as a descriptor not written yet,
+  // and stopping the dial loop over one would turn a hiccup into a buddy that has
+  // to be re-attached by hand.
+  const { bus, transport, events } = harness([{ address: ADDRESS, name: "Pi-99FE" }], { dialBudgetMs: 1_200 });
+  bus.connectError = "org.bluez.Error.NotReady: Adapter is not ready";
+  await transport.claim(ADDRESS).catch(() => undefined);
+  await wait(1_600);
+  assert.equal(events.filter((e) => e.type === "bond_stale").length, 0);
+  assert.ok(
+    bus.calls.filter((c) => c === "org.bluez.Device1.Connect").length >= 2,
+    "a transient failure is still retried",
+  );
+});

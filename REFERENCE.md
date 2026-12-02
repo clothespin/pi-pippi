@@ -309,6 +309,17 @@ Two protocol hooks tie into pairing:
   sends this when the user clicks **Forget**, so the next pairing shows
   a fresh passkey. Ack it like any other command.
 
+When the two sides disagree about the key, nothing in user space can repair
+it: the panel has thrown away its long-term key, the host keeps offering the
+old one, and every `Connect` is refused at the instant pairing starts. From the
+desk that is indistinguishable from a link that will not stay up, except that
+the panel prints a six-digit passkey nobody is waiting at. The pi bridge
+therefore stops dialing on `org.bluez.Error.AuthenticationFailed` and the
+rejected/cancelled variants, and says the one command that fixes it
+(`bluetoothctl remove <address>`, pair, type the passkey) instead of walking a
+retry ladder forever. A key press dials again, so stopping costs nothing once
+the bond has actually been removed.
+
 If you accept the folder-push protocol, validate `file.path` before
 writing — the bridge sends whatever filenames are in the dropped folder,
 so reject `..` and absolute paths unless your filesystem holds nothing

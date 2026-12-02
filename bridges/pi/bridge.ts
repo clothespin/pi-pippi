@@ -423,6 +423,13 @@ export class BuddyBridge {
         this.events.onLog?.(event.level, event.message);
       } else if (event.type === "claim_lost") {
         this.handleDisplaced(event.holder);
+      } else if (event.type === "bond_stale") {
+        // The transport stopped dialing for a reason no retry can fix, so the
+        // reclaim ladder has nothing left to contribute -- and it is not idle
+        // hand-wringing either: every cycle is another refused pairing, another
+        // passkey on the panel, and another window's claim checked and re-checked.
+        // The sentence the transport logged is the fix; Enter starts dialing over.
+        this.endReclaim();
       }
     });
     await this.transport.start().catch((error) => {

@@ -837,3 +837,28 @@ test("a tool call abandoned while asking takes the dialog with it", async () => 
   assert.equal(await asked, null);
   assert.equal(inner?.aborted, true);
 });
+
+test("a stale bond ends the reclaim: a retry cannot delete a key", async () => {
+  // The reclaim ladder exists for the two ways a link genuinely comes back -- the
+  // human walked the buddy to another window, or the board rebooted. A pairing this
+  // host is not allowed to complete is neither: it fails identically forever, and
+  // each attempt costs the panel a passkey printed for nobody. So the transport
+  // saying "bond_stale" has to end the ladder, not another cycle of it.
+  const { bridge, transport, start } = makeBridge({ reclaimMs: 60_000, reclaimFirstMs: 10 });
+  await start();
+  await tick();
+  let scans = 0;
+  transport.scan = async () => {
+    scans++;
+    return [];
+  };
+  transport.setState({ connected: false }); // the link dies while we hold the claim
+  await tick(40); // reclaimFirstMs 10ms, doubling: at least one attempt is in by now
+  assert.ok(scans > 0, "the reclaim should be running before the transport speaks");
+
+  transport.dispatch({ type: "bond_stale", address: "FA:KE" });
+  const at = scans;
+  await tick(200);
+  assert.equal(scans, at, "no scan, no claim, no connect after a refused pairing");
+  await bridge.stop();
+});

@@ -272,7 +272,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private readonly dialBudgetMs: number;
   private readonly scanTimeoutMs: number;
   private readonly namePrefix: string;
-  private readonly logger?: (level: "info" | "warn", message: string) => void;
+  private readonly logger?: (level: "info" | "warn" | "error", message: string) => void;
   private framer = new LineFramer();
   /** Every frame in both directions, when $PI_BUDDY_WIRE_LOG names a file. */
   private readonly tap: WireTap;
@@ -327,7 +327,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
    * else, so anything reported out-of-band is invisible unless it also travels on
    * the event channel the bridge reads.
    */
-  private log(level: "info" | "warn", message: string): void {
+  private log(level: "info" | "warn" | "error", message: string): void {
     this.emit({ type: "log", level, message });
     this.logger?.(level, message);
   }
@@ -565,10 +565,34 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       return "dropped";
     } catch (error) {
       if (this.closing) return "stopped";
+      if (isAuthFailure(error)) return this.staleBond(this.peer?.address ?? target, error);
       this.setState({ connected: false, address: target, error: describe(error) });
       await delay(this.nextDialDelay());
       return "dropped";
     }
+  }
+
+  /**
+   * Stop dialing, and tell the one person who can fix this what to type.
+   *
+   * Every other failure comes back on its own -- a buddy asleep, out of range,
+   * behind a wedged adapter -- and that is what the retry ladder and the dial
+   * budget are for. A stale bond does not. The panel discarded its key; we are
+   * presenting an old one; pairing is attempted and refused identically forever,
+   * and each refusal makes the board print a six-digit passkey into an empty room.
+   * Nothing the bridge holds can delete a kernel LTK, so the loop is the bug and
+   * the sentence is the fix. Pressing Enter runs `claim` again, which restarts
+   * dialing: stopping here costs nothing the human cannot undo.
+   */
+  private staleBond(address: string, error: unknown): "stopped" {
+    const message =
+      `pairing with ${address} was refused (${describe(error)}): this host presents a key the panel no ` +
+      `longer has. Fix it with \`bluetoothctl remove ${address}\`, pair again, and type the six-digit ` +
+      `passkey the panel shows. Not retrying until then.`;
+    this.setState({ connected: false, address, error: message });
+    this.emit({ type: "bond_stale", address });
+    this.log("error", message);
+    return "stopped";
   }
 
   /**
@@ -1011,6 +1035,20 @@ export function devicePath(address: string): string {
 
 function alreadyConnected(error: unknown): boolean {
   return isError(error, "org.bluez.Error.AlreadyConnected");
+}
+
+/**
+ * BlueZ refused the authentication an encrypted link needs, as opposed to failing
+ * for a reason that might pass on its own. `org.bluez.Error.Rejected` is left out:
+ * GATT writes answer with that for reasons as transient as an unwritten descriptor,
+ * and stopping the dial loop for one of those would be worse than retrying it.
+ */
+function isAuthFailure(error: unknown): boolean {
+  return (
+    isError(error, "org.bluez.Error.AuthenticationFailed") ||
+    isError(error, "org.bluez.Error.AuthenticationRejected") ||
+    isError(error, "org.bluez.Error.AuthenticationCanceled")
+  );
 }
 
 function isError(error: unknown, name: string): boolean {
