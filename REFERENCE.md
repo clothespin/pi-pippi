@@ -1,7 +1,7 @@
-# Desktop Buddy BLE Protocol
+# pi-pippi BLE Protocol
 
 This is the wire protocol a **bridge** (a desktop app or CLI that watches
-a coding agent) speaks to a **buddy device** (this firmware or any
+a coding agent) speaks to a **pippi device** (this firmware or any
 compatible reimplementation) over Bluetooth LE. The protocol is
 agent-neutral — it describes session counts, permission prompts, and
 transcript snippets, without caring whether the underlying agent is
@@ -20,7 +20,7 @@ Each bridge has its own enable flow. The one that ships with this firmware is
 the [pi](bridges/pi/README.md) extension:
 
 ```bash
-pi install ./bridges/pi     # then /buddy scan, /buddy connect <address>
+pi install ./bridges/pi     # then /pippi scan, /pippi connect <address>
 ```
 
 It filters on the NUS service UUID, saves the device, and reconnects on the

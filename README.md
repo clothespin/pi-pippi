@@ -1,4 +1,4 @@
-# m5stack-desktop-buddy
+# pi-pippi
 
 > Forked from
 > [anthropics/claude-desktop-buddy](https://github.com/anthropics/claude-desktop-buddy)
@@ -27,7 +27,7 @@ impatient when an approval prompt is waiting, and lets you approve or
 deny right from the device.
 
 <p align="center">
-  <img src="docs/device.jpg" alt="M5StickS3 running the buddy firmware" width="500">
+  <img src="docs/device.jpg" alt="M5StickS3 running the pippi firmware" width="500">
 </p>
 
 ## Hardware
@@ -87,8 +87,8 @@ pi install ./bridges/pi     # or: pi -e ./bridges/pi for one session
 ```
 
 ```
-/buddy scan                    # wake the device first (any button press)
-/buddy connect AA:BB:CC:DD:EE:FF
+/pippi scan                    # wake the device first (any button press)
+/pippi connect AA:BB:CC:DD:EE:FF
 ```
 
 The device shows a 6-digit passkey when the OS asks to pair, so type it into
@@ -99,7 +99,7 @@ it, but every later connection is refused until you do.
 Once paired, the bridge auto-reconnects whenever both sides are awake.
 Approval prompts appear in the terminal and on the device at the same time;
 the first answer wins. See [bridges/pi/README.md](bridges/pi/README.md) for
-setup (BlueZ over D-Bus — nothing to install) and the rest of the `/buddy`
+setup (BlueZ over D-Bus — nothing to install) and the rest of the `/pippi`
 commands.
 
 If discovery isn't finding the device:
@@ -189,7 +189,7 @@ Choice persists to NVS.
 
 ## GIF pets
 
-If you want a custom GIF character instead of an ASCII buddy, drag a
+If you want a custom GIF character instead of an ASCII pippi, drag a
 character pack folder onto the bridge's drop target. The bridge streams it
 over BLE and the device switches to GIF mode live. **Settings → delete
 char** reverts to ASCII mode.
@@ -455,7 +455,7 @@ sent by hand.
 src/
   main.cpp       — loop, state machine, UI screens
   board.h/.cpp   — per-board geometry, power, canvas, touch + hit-testing
-  buddy.cpp      — ASCII species dispatch + render helpers
+  pippi.cpp      — ASCII species dispatch + render helpers
   buddies/       — one file per species, seven anim functions each
   ble_bridge.cpp — Nordic UART service, line-buffered TX/RX
   character.cpp  — GIF decode + render

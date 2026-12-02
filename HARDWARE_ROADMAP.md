@@ -56,7 +56,7 @@
 
 ### 10. NEC/RC5 协议遥控
 - **方案**：menu 加一项"toaster mode"，按键发 TV power off 码。
-- **价值**：彩蛋级，与 buddy 调性弱关联。skip 默认。
+- **价值**：彩蛋级，与 pippi 调性弱关联。skip 默认。
 
 ## WiFi（ESP32-S3 自带，未启用）
 

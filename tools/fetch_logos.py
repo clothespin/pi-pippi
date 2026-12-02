@@ -123,7 +123,7 @@ SOURCES: list[Entry] = [
 
 
 def fetch(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "m5stack-desktop-buddy badge build"})
+    request = urllib.request.Request(url, headers={"User-Agent": "pi-pippi badge build"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read()
 

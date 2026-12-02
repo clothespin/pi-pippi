@@ -1,6 +1,6 @@
 # Supported agent bridges
 
-`m5stack-desktop-buddy` is bridge-agnostic — the firmware just reads a
+`pi-pippi` is bridge-agnostic — the firmware just reads a
 generic heartbeat/prompt/turn JSON feed over BLE Nordic UART. A "bridge"
 is any program that translates a coding agent's activity into that feed.
 See [REFERENCE.md](REFERENCE.md) for the wire protocol.
@@ -21,7 +21,7 @@ one is.
 | --------------- | -------------------------------------------- | ------------- | ------------------------------------------------------------------ |
 | Claude          | Claude desktop app (macOS / Windows)         | ✅ shipped    | Developer Mode → Open Hardware Buddy…; see [README.md](README.md). |
 | Claude Code CLI | Tap the CLI session via a companion process  | 💡 proposed   | Would let headless / SSH sessions drive the pet.                   |
-| pi              | pi extension; BLE over BlueZ D-Bus           | ✅ shipped    | Ships here: [`bridges/pi/`](bridges/pi/README.md). Flown on an M5Stack Core2; `pi install ./bridges/pi`. One process — the D-Bus client that owns the GATT link lives in the extension, since a sidecar would need the session's claim on the buddy and could not say who holds it. |
+| pi              | pi extension; BLE over BlueZ D-Bus           | ✅ shipped    | Ships here: [`bridges/pi/`](bridges/pi/README.md). Flown on an M5Stack Core2; `pi install ./bridges/pi`. One process — the D-Bus client that owns the GATT link lives in the extension, since a sidecar would need the session's claim on pippi and could not say who holds it. |
 | OpenAI Codex CLI| Companion process watches `codex` log stream | 💡 proposed   | Needs stable event hooks from Codex CLI.                           |
 | Cursor          | VS Code–style IDE listener                   | 💡 proposed   | Would expose agent runs happening inside Cursor.                   |
 | Cline           | VS Code extension side-channel               | 💡 proposed   | Extension API exposes run state.                                   |

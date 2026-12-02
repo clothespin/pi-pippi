@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Take a picture of the buddy's panel and save it as a PNG.
+"""Take a picture of pippi's panel and save it as a PNG.
 
 Asks the device to read its own LCD back over USB serial, then reassembles the
 frame. Everything about this project's appearance used to be verified by somebody
@@ -199,7 +199,7 @@ def capture(log, timeout: float, quiet: bool = False, pattern: bool = False,
                 fingerprints.append((int(y), int(lit), int(total, 16)))
                 continue
             if not line.startswith(PREFIX):
-                if not quiet and ("buddy" in line or "ble" in line):
+                if not quiet and ("pippi" in line or "ble" in line):
                     print(f"  {line}", file=sys.stderr)
                 continue
             body = line[len(PREFIX):]

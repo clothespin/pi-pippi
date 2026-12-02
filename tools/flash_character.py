@@ -64,9 +64,9 @@ def flash(src: Path, env: str) -> None:
     # GIF mode is the species default (0xFF in NVS), so a device that never had
     # characters installed switches over on its own after this flash -- no menu
     # trip needed. The character cycle in settings is only for going back to an
-    # ASCII buddy; the row is called "character" now and the key behind it is
+    # ASCII pippi; the row is called "character" now and the key behind it is
     # still "species".
-    print("\nflashed. The pet shows GIFs from the next boot; settings -> character cycles back to an ASCII buddy.")
+    print("\nflashed. The pet shows GIFs from the next boot; settings -> character cycles back to an ASCII pippi.")
 
 
 if __name__ == "__main__":
