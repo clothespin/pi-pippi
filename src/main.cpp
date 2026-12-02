@@ -1336,9 +1336,34 @@ static void drawProviderBadge() {
   }
 }
 
+// The two lamps between the pet and its mark, lit the way a NIC's port lights are:
+// green above for the answer being written, amber below for the prompt being read, and
+// whichever is not happening left as a ghost of its own colour. Port lights, not
+// gauges -- a lamp is on, or it is a shape you have stopped seeing.
+//
+// Which one is on is the bridge's to know and not the device's to guess, and this is
+// the same `phase` the status LED breathes two rates from: a speed is history (a t/s
+// measured five minutes ago is still a speed) while a phase is happening now, so the
+// lamps must read the phase or they would go on crediting a model that stopped.
+// PHASE_NONE -- no bridge, an older bridge, or a response that finished -- is neither
+// lamp lit, never both.
+//
+// The dim value is the active one at a sixteenth of its saturation, which on this panel
+// is a near white: 239,255,239 against 0,255,0 for green, 255,251,239 against 255,191,0
+// for amber. That is bright for an off lamp, and deliberate -- the pair stays legible as
+// a pair when idle, rather than a block appearing and disappearing in the middle of the
+// screen -- but it is the kind of choice worth stating in numbers: idle lamps cost 400
+// near-white pixels on a panel whose pet lights 3,100.
+static void drawActivityLamps() {
+  if (!BOARD_HAS_TOUCH) return;   // the narrow panel has no gutter to put them in
+  const bool decoding  = tama.phase == PHASE_DECODE;
+  const bool prefilling = tama.phase == PHASE_PREFILL;
+  spr.fillRect(LAMP_X, LAMP_DECODE_Y,  LAMP_SIZE, LAMP_SIZE, decoding   ? 0x07E0 : 0xEFFD);
+  spr.fillRect(LAMP_X, LAMP_PREFILL_Y, LAMP_SIZE, LAMP_SIZE, prefilling ? 0xFDE0 : 0xFFDD);
+}
+
 void drawHUD() {
-  if (tama.promptId[0]) { drawApproval(); return; }
-  const Palette& p = characterPalette();
+  if (tama.promptId[0]) { drawApproval(); return; }  const Palette& p = characterPalette();
   // The pet lives in the upper HOME_H and nothing else is drawn under it, so the
   // transcript takes the rest of the panel -- twelve rows on either supported
   // board -- instead of the three it used to claim, with a black band between the
@@ -1823,7 +1848,7 @@ void loop() {
     else if (clocking) drawClock();
     else if (displayMode == DISP_INFO) drawInfo();
     else if (displayMode == DISP_PET) drawPet();
-    else if (settings().hud) { drawHUD(); drawProviderBadge(); }
+    else if (settings().hud) { drawHUD(); drawProviderBadge(); drawActivityLamps(); }
     if (resetOpen) drawReset();
     else if (settingsOpen) drawSettings();
     else if (menuOpen) drawMenu();

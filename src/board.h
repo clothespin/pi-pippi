@@ -155,6 +155,22 @@ int homeBadgeX(const ArtBox& art);
 
 static const int BADGE_Y = BOARD_HAS_TOUCH ? PET_TOP : BADGE_PAD;
 
+// The activity lamps, in the gutter between the two marks: two blocks stacked the way
+// a NIC's port lights sit, decode above prefill. Twenty pixels is a third of the
+// gutter, so they cannot crowd either neighbour, and small enough to read as a lamp
+// rather than a third icon competing for the glance the pet and its mark already have.
+// Straddling the exact midline is what makes the gutter read as one space instead of
+// two margins: the stack is the reason the gap is there.
+//
+// An even width centres exactly -- the midline of a 320 panel falls between columns
+// 159 and 160, and a 20px block lands on it with ten columns either side.
+static const int LAMP_SIZE = 20;
+static const int LAMP_GAP  = 4;
+static const int LAMP_X    = W / 2 - LAMP_SIZE / 2;
+// Centred on the marks they sit between, which share a top edge and a height.
+static const int LAMP_DECODE_Y  = BOARD_HAS_TOUCH ? PET_TOP + (BADGE_SIZE - (LAMP_SIZE * 2 + LAMP_GAP)) / 2 : BADGE_PAD;
+static const int LAMP_PREFILL_Y = LAMP_DECODE_Y + LAMP_SIZE + LAMP_GAP;
+
 // The narrow panel keeps the pet band-centred; see the block above for why the two
 // boards cannot agree on one rule.
 static const bool PET_AT_TOP = BOARD_HAS_TOUCH;

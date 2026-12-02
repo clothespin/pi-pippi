@@ -369,6 +369,22 @@ anyway. No mark at all means the bridge named no provider, which is what a sessi
 with nothing reporting usage looks like, and is deliberately not the same appearance as
 a provider we have no art for.
 
+## Which half it is in
+
+Between the pet and its mark sit two blocks, stacked the way a NIC's port lights are:
+green on top for the answer being written, amber underneath for the prompt being read.
+Whichever is not happening stays as a ghost of its own colour — a sixteenth of its
+saturation, which is a near white rather than a dark — so the pair never appears and
+disappears in the middle of the screen. Twenty pixels each, four apart, straddling the
+exact vertical midline: that is what makes the space read as one gutter rather than two
+margins. Measured on the panel: columns 150–169, ten each side of centre.
+
+Which one is lit is the bridge's to know and not the device's to guess — it is the one
+that sees the request go out and the first token come back. It is the same `phase` field
+the status LED already breathes two rates from, so the light on the edge of the device and
+the lamps on its face cannot disagree. No phase — no bridge, an older bridge, or a
+finished response — means neither lamp is lit, never both.
+
 ## Status LED
 
 On the Core2 the green front LED is a session indicator, positioned to be read
