@@ -236,6 +236,7 @@ generic counter (e.g. bytes written for chunk acks, otherwise 0).
 | `{"cmd":"name","name":"Clawd"}`  | sets device display name | `{"ack":"name","ok":true}`   |
 | `{"cmd":"owner","name":"Felix"}` | sets owner name          | `{"ack":"owner","ok":true}`  |
 | `{"cmd":"demo"}`                 | toggles, or `"on":true/false` sets | `{"ack":"demo","ok":true,"n":1}` — `n` is the new state |
+| `{"cmd":"snd","name":"prompt"}`  | one event sound by name  | `{"ack":"snd","ok":true,"n":0}` — `n` is the enum id, `ok:false` unknown name |
 | `{"cmd":"unpair"}`               | erase stored BLE bonds   | `{"ack":"unpair","ok":true}` |
 
 **Status response.** The bridge polls this every couple of seconds to
