@@ -4,64 +4,82 @@
 > [anthropics/claude-desktop-buddy](https://github.com/anthropics/claude-desktop-buddy)
 > and generalized to support multiple coding agents, not just Claude.
 
-A hardware desk pet for coding agents. The firmware runs on M5Stack
-(currently M5StickS3 and M5Stack Core2) devices and speaks a simple,
-agent-neutral BLE protocol so any desktop app or CLI bridge can push session
-state, permission prompts, and transcript snippets to the device — and read
-approvals back.
+A hardware desk pet for coding agents. It sleeps when nothing's happening,
+wakes when sessions start, gets visibly impatient when an approval prompt is
+waiting, and lets you approve or deny right from the device — while your
+agent keeps working on the same question in the terminal. The first answer
+wins.
 
-The shipped bridge is **[pi](https://github.com/earendil-works/pi)**: an
-extension in this repo (`bridges/pi/`) that drives the pet from a pi session,
-inclusive of approval prompts. The **[Claude](BRIDGES.md)** desktop app and
-other agents can speak the same protocol — see
-[BRIDGES.md](BRIDGES.md) for the compatibility list and how to add a new
-bridge.
+This repository is the **bridge and the packs**: the [pi](https://github.com/earendil-works/pi)
+extension (`bridges/pi/`) that drives the pet from a session, the `bufo`
+character pack (`characters/`), and the documentation. The firmware itself
+lives in [pippi-m5stack](https://github.com/kaichen/m5stack-desktop-buddy)
+on its own release cadence.
 
-> **Building your own device?** You don't need any of the firmware here.
-> See **[REFERENCE.md](docs/REFERENCE.md)** for the wire protocol: Nordic UART
-> Service UUIDs, JSON schemas, and the folder push transport.
+## See it work
 
-The reference build is a desk pet that lives off agent activity. It sleeps
-when nothing's happening, wakes when sessions start, gets visibly
-impatient when an approval prompt is waiting, and lets you approve or
-deny right from the device.
+One scripted tour of the hardware — every animated state, the provider marks,
+the approval dialog, the activity lamps, and every event sound recorded on the
+timeline. This is what to expect when you download it.
 
-<p align="center">
-  <img src="docs/device.jpg" alt="M5StickS3 running the pippi firmware" width="500">
-</p>
+<div align="center">
+  <video src="demo.webm" controls width="640"></video>
+</div>
 
-## Hardware
+The reel is captured from the device itself, not rendered: the firmware's
+`shot` readback photographs the panel and `tools/capture_video.py` re-attaches
+the tones at the moments the console logged them. The
+[pipeline is documented here](https://github.com/kaichen/m5stack-desktop-buddy#capture).
 
-Two boards are supported, both via the Arduino framework and M5Unified:
-
-| Board | Panel | Input | Power |
-| ----- | ----- | ----- | ----- |
-| **M5StickS3** | 135×240 portrait ST7789V2 | A, B | PM1 |
-| **M5Stack Core2** | 320×240 landscape ILI9341 + capacitive touch | A, B, C, touch | AXP192 / AXP2101 |
-
-Everything board-specific lives in `src/board.h` and `src/board.cpp` in `pippi-m5stack`: the `W`/`H` panel geometry, the `BOARD_*`
-capability flags, power/battery reading, the canvas allocation (the Core2's
-150 KB framebuffer goes to PSRAM) and the touch layer. The rest of the
-firmware is written against those, so adding a third board means adding a
-block to `board.h` rather than hunting `if`s through the UI. Ports to other
-M5Stack boards (AtomS3, etc.) are welcome on the same terms.
-
-## Flashing
-
-Install
-[PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/),
-then pick your board:
+## Install
 
 ```bash
-pio run -e m5stick-s3   -t upload     # M5StickS3
-pio run -e m5stack-core2 -t upload    # M5Stack Core2
+pi install ./bridges/pi     # or: pi -e ./bridges/pi for one session
 ```
 
-If you're starting from a previously-flashed device, wipe it first:
+Flash the device once from the
+[firmware repository](https://github.com/kaichen/m5stack-desktop-buddy):
 
 ```bash
-pio run -e m5stack-core2 -t erase && pio run -e m5stack-core2 -t upload
+git clone https://github.com/kaichen/m5stack-desktop-buddy
+cd pippi-m5stack && pio run -e m5stack-core2 -t upload   # or -e m5stick-s3
 ```
+
+| Board | Panel | Input |
+| ----- | ----- | ----- |
+| **M5StickS3** | 135×240 portrait ST7789V2 | A, B |
+| **M5Stack Core2** | 320×240 landscape ILI9341 + capacitive touch | A, B, C, touch |
+
+## Pair & configure
+
+```bash
+/pippi scan                    # wake the device first (any button press)
+/pippi connect AA:BB:CC:DD:EE:FF
+```
+
+The device shows a 6-digit passkey when the OS asks to pair; trust it in your
+Bluetooth settings or later connections are refused. On the device, **A**
+cycles screens, **hold A** (or **C**) opens the menu, and settings toggle
+sound, Bluetooth, the clock and the character. Approval prompts appear in the
+terminal and on the device at the same time; the first answer wins.
+
+## Where to look for more
+
+| Document | What it answers |
+| --- | --- |
+| [docs/REFERENCE.md](docs/REFERENCE.md) | the complete wire protocol: UUIDs, every JSON command and status field, the file-push transport — build your own bridge or device without reading any of this code (owned by [the firmware repo](https://github.com/kaichen/m5stack-desktop-buddy/blob/main/REFERENCE.md), vendored here by hash) |
+| [bridges/pi/README.md](bridges/pi/README.md) | bridge setup (BlueZ over D-Bus — nothing to install) and every `/pippi` command |
+| [BRIDGES.md](BRIDGES.md) | which agents are compatible today (Claude desktop and others) and how to add a new bridge |
+| The sections below | the device's whole behavior: [controls](#controls), [character packs](#gif-pets), [the seven states](#the-seven-states), [provider marks](#the-provider-mark), [sounds a pack can carry](#sounds-a-pack-can-carry) |
+| [pippi-m5stack](https://github.com/kaichen/m5stack-desktop-buddy) | firmware source, `tools/` (capture, prep, flash), the hardware roadmap, release gates |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | how this repo takes (or doesn't take) contributions |
+
+The reference build is a desk pet that lives off agent activity: session state,
+permission prompts, and transcript snippets pushed over BLE — approvals read
+back. Everything board-specific lives in `src/board.h` and `src/board.cpp` in
+`pippi-m5stack`; the rest of the firmware is written against those flags, so
+adding a board means adding a block rather than hunting `if`s through the UI.
+Ports to other M5Stack boards (AtomS3, etc.) are welcome on the same terms.
 
 Both environments pin the same `espressif32` release (see the comments in
 `platformio.ini` in `pippi-m5stack`): `6.12.0`, whose Arduino core 2.0.17 is
@@ -76,30 +94,13 @@ works.
 Once running, you can also wipe everything from the device itself: **hold A
 → settings → reset → factory reset → tap twice**.
 
-## Pairing
+## Pairing notes
 
-The shipped bridge is [pi](bridges/pi/README.md). Install it once, then let it
-find the device:
-
-```bash
-pi install ./bridges/pi     # or: pi -e ./bridges/pi for one session
-```
-
-```
-/pippi scan                    # wake the device first (any button press)
-/pippi connect AA:BB:CC:DD:EE:FF
-```
-
-The device shows a 6-digit passkey when the OS asks to pair, so type it into
-the Bluetooth prompt (`bluetoothctl --agent KeyboardDisplay` prints it too).
-Trust the device in your Bluetooth settings as well: pairing completes without
-it, but every later connection is refused until you do.
-
-Once paired, the bridge auto-reconnects whenever both sides are awake.
-Approval prompts appear in the terminal and on the device at the same time;
-the first answer wins. See [bridges/pi/README.md](bridges/pi/README.md) for
-setup (BlueZ over D-Bus — nothing to install) and the rest of the `/pippi`
-commands.
+Type the 6-digit passkey the device shows into the Bluetooth prompt
+(`bluetoothctl --agent KeyboardDisplay` prints it too). Trust the device in
+your Bluetooth settings as well: pairing completes without it, but every
+later connection is refused until you do. Once paired, the bridge
+auto-reconnects whenever both sides are awake.
 
 If discovery isn't finding the device:
 
@@ -465,15 +466,6 @@ this repository
   characters/         — example GIF character packs (flashed onto the device)
   docs/               — the vendored REFERENCE.md + images used by README
 ```
-
-## Docs
-
-- [REFERENCE.md](docs/REFERENCE.md) — BLE wire protocol (agent-neutral)
-- [BRIDGES.md](BRIDGES.md) — supported bridges + how to add one
-- `M5STICKS3_HARDWARE_ROADMAP.md` in `pippi-m5stack` — unused M5StickS3 board
-  capabilities and proposed features (`_ORIGINAL.md` keeps the Chinese source)
-- [CONTRIBUTING.md](CONTRIBUTING.md) — how this repo takes (or doesn't
-  take) contributions
 
 ## Availability
 
