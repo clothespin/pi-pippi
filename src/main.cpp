@@ -6,6 +6,7 @@
 #include "data.h"
 #include "buddy.h"
 #include "provider_badges.h"   // generated art: the provider's mark beside the pet
+#include "version.h"          // the stamp on the boot line, bumped by scripts/release.sh
 
 M5Canvas spr = M5Canvas(&M5.Lcd);
 
@@ -1529,7 +1530,7 @@ void setup() {
   M5.begin(cfg);
   Serial.begin(115200);
   delay(400);    // let USB CDC re-enumerate so the "boot" print isn't lost
-  Serial.println("[buddy] boot");
+  Serial.printf("[buddy] boot v%s\n", BUDDY_VERSION);
   M5.Lcd.setRotation(0);
   // M5Unified initializes IMU and Speaker from M5.begin() when present.
   startBt();

@@ -104,6 +104,7 @@ keepalive every 10 seconds:
 | `total`        | Count of all sessions                                                             |
 | `running`      | Sessions actively generating                                                      |
 | `waiting`      | Sessions blocked on a permission prompt                                           |
+| `completed`    | A session finished. Drives the celebrate animation; defaults to false, so send it again to keep celebrating — a completion is an event, not a state |
 | `msg`          | One-line summary suitable for a small display                                     |
 | `entries`      | Transcript lines, **newest first**, at most `TamaState::TRANSCRIPT_MAX` (12) of them, each 91 bytes; the bridge tail-drops the oldest to fit the line budget, so the pane never loses the news |
 | `tokens`       | Cumulative output tokens since the bridge started                                 |
@@ -111,8 +112,10 @@ keepalive every 10 seconds:
 | `ctx`          | Optional. Context window in use, 0-100. Omitted when unknown — see below          |
 | `prefill`      | Optional. Prompt tokens/second, measured by the bridge                            |
 | `decode`       | Optional. Output tokens/second, measured by the bridge                            |
+| `phase`        | Optional. `"prefill"` or `"decode"` — which half of a response is in flight *now*, as opposed to the two rates above, which are history. Drives the status LED's two breathing rates and the two lamps between the pet and its mark. Absent means nothing is in flight: both lamps go dim, they do not hold the last phase |
 | `usage`        | Optional. Provider allowance and balance, one meter per counter — see below       |
 | `provider`     | Optional. Who is answering, as a badge key: lower case, no punctuation, at most 15 bytes. The device draws that provider's mark beside the pet, or a square coloured from a hash of the key with the key's initial on it when it has no mark for it. Absent means no provider and clears the badge — it does not mean "unchanged", any more than an absent `prompt` means the last question is still being asked |
+| `time`         | Optional. `[epoch_sec, tz_offset_sec]`. Sets the panel's clock, and nothing else: a snapshot carrying `time` is applied and returns, which is why a bridge may send that one key on its own |
 | `prompt`       | Only present when a permission decision is needed. The `id` is what you echo back |
 
 A few useful derived signals: `running > 0` means at least one session is
