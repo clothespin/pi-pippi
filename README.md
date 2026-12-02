@@ -470,8 +470,8 @@ this repository
 
 - [REFERENCE.md](docs/REFERENCE.md) — BLE wire protocol (agent-neutral)
 - [BRIDGES.md](BRIDGES.md) — supported bridges + how to add one
-- `HARDWARE_ROADMAP.md` in `pippi-m5stack` — unused M5StickS3 board
-  capabilities and proposed features
+- `M5STICKS3_HARDWARE_ROADMAP.md` in `pippi-m5stack` — unused M5StickS3 board
+  capabilities and proposed features (`_ORIGINAL.md` keeps the Chinese source)
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how this repo takes (or doesn't
   take) contributions
 
