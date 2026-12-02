@@ -120,10 +120,13 @@ static uint32_t _demoNext   = 0;
 // flight, and what the transcript pane is scrolling. `asking` additionally owns
 // a prompt, which the panel can answer -- see dataDemoAnswer(). An empty
 // `prov` means no mark, exactly as an absent `provider` means that on the wire
-// (it does not mean "unchanged"), and one unlisted spelling (`llama-swap`) is
-// in the rotation so the hashed square is demonstrated beside the real marks:
-// the device compares badge keys byte for byte and never canonicalises, so it
-// hashes what the bridge sent, same as at runtime.
+// (it does not mean "unchanged"), and one unlisted name (`llamaswap`) is in the
+// rotation so the hashed square is demonstrated beside the real marks. Spelled
+// as the bridge spells it: providerBadgeKey() lowercases and strips punctuation,
+// so `llama-swap` on disk reaches the panel as `llamaswap` -- and the hue is
+// computed from those hyphenless bytes. Hand the demo the hyphenated form and it
+// lights the square a colour the real bridge can never produce: measured on the
+// glass, `llamaswap` -> hue 303 rgb(184,70,178), `llama-swap` -> hue 136 green.
 struct _Fake {
   const char* n;
   uint8_t     t, r, w;
@@ -143,7 +146,7 @@ static const _Fake _FAKES[] = {
   {"busy",     4,3,0,false,  89000, "sglang",   "decode",   NULL,   NULL,
                {"09:31 bash cargo build --release --features demo",
                 "09:30 read src/main.cpp", "09:29 edit src/data.h", NULL}},
-  {"attention",2,1,1,false,  45000, "llama-swap","prefill", NULL,   NULL,
+  {"attention",2,1,1,false,  45000, "llamaswap","prefill", NULL,   NULL,
                {"09:44 waiting on a decision",
                 "09:43 edit bridges/pi/bridge.ts", NULL}},
   {"completed",1,0,0,true,  142000, "openai",   NULL,       NULL,   NULL,
