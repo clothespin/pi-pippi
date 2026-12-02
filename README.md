@@ -375,12 +375,23 @@ Between the pet and its mark sit two blocks, stacked the way a NIC's port lights
 green on top for the answer being written, amber underneath for the prompt being read.
 Whichever is not happening stays as a ghost of its own colour — a sixteenth of its
 brightness, hue intact — so the pair never appears and disappears in the middle of the
-screen. Twenty pixels each, four apart, straddling the exact vertical midline: that is what
-makes the space read as one gutter rather than two margins. Measured on the panel: columns
-150–169, ten each side of centre.
+screen. The one that *is* happening blinks once per eight tokens of it, bright for four and
+dim for four: the blink is the model's token rate, not a timer in this program, so a model
+that doubles its output doubles the blink. Twenty pixels each, four apart, straddling the
+exact vertical midline: that is what makes the space read as one gutter rather than two
+margins. Measured on the panel: columns 150–169, ten each side of centre.
 
-Which one is lit is the bridge's to know and not the device's to guess — it is the one
-that sees the request go out and the first token come back. It is the same `phase` field
+Counting tokens is arithmetic on the rate the bridge already sends, because the wire carries
+no token stream — and that ties the blink to the frame clock, which is where it stops being
+useful. This loop measures 30 Hz, and a blink you can see needs four frames, so eight tokens
+in 133 ms is about **60 tokens a second**: at or below that the lamp is a metronome,
+measured flipping every 127 ms at 32 t/s and every 63 ms at 60. Past it the wave grinds into
+a steady half-brightness block, which is what a 400 t/s local prefill looks like. The
+constant to change is `HALF_BLINK_MT`; eight tokens was the request and is what ships.
+
+Which one is lit, and how fast it blinks, is the bridge's to know and not the device's to
+guess — it is the one that sees the request go out and the first token come back. A phase
+with no measured rate yet blinks steady rather than at a speed nobody measured. It is the same `phase` field
 the status LED already breathes two rates from, so the light on the edge of the device and
 the lamps on its face cannot disagree. No phase — no bridge, an older bridge, or a
 finished response — means neither lamp is lit, never both.

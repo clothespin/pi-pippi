@@ -1360,12 +1360,83 @@ static void drawProviderBadge() {
 // degrees that 6-bit green cannot avoid at this brightness. If the idle lamps turn out too
 // faint for a lit desk, the lever is the divisor, not the saturation: an eighth gives
 // 0x0100 and 0x20C0 at luma 19 and 24.
-static void drawActivityLamps() {
+// The lamp for the half of the turn the model is in now, blinking once per eight
+// tokens of it: bright for four, dim for four, so a blink is a width of eight tokens
+// and nothing else. A chosen period would have been easier and would have told you
+// about the clock in this program instead of about the model -- this way the light is
+// the token rate, and a model that doubles its output doubles the blink.
+//
+// The token count is arithmetic, not a stream: the wire carries `prefill`/`decode` as
+// a measured rate and not the tokens themselves, so each frame adds the tokens that
+// rate says arrived since the last one. That ties the blink to the frame clock as well
+// as to the model, and the frame clock is the limit: measured over the serial port this
+// loop runs at 30 Hz (`delay(16)` plus about 17 ms of drawing), so four frames -- two
+// bright, two dim, the fewest frames a blink can be seen in -- is 133 ms, and eight
+// tokens in 133 ms is 60 tokens/second. Faster than that the wave alias-grinds into a
+// steady half-brightness block, which is why a 400 t/s local prefill reads as flat
+// amber rather than as a strobe. The number to change if that is wrong for a desk is
+// not this rule but `HALF_BLINK_MT` below.
+static void drawActivityLamps(uint32_t now) {
   if (!BOARD_HAS_TOUCH) return;   // the narrow panel has no gutter to put them in
   const bool decoding   = tama.phase == PHASE_DECODE;
   const bool prefilling = tama.phase == PHASE_PREFILL;
-  spr.fillRect(LAMP_X, LAMP_DECODE_Y,  LAMP_SIZE, LAMP_SIZE, decoding   ? 0x07E0 : 0x0080);
-  spr.fillRect(LAMP_X, LAMP_PREFILL_Y, LAMP_SIZE, LAMP_SIZE, prefilling ? 0xFDE0 : 0x1060);
+
+  // One blink is eight tokens, so the lamp turns over every four.
+  static const uint32_t HALF_BLINK_MT = 4000;
+  static uint8_t  blinkPhase = PHASE_NONE;
+  static uint32_t milliTokens = 0;
+  static uint32_t lastFrameMs = 0;
+  static bool     bright = true;
+
+  if (tama.phase != blinkPhase) {
+    // A turn starts bright: the first thing a lamp does when the model starts is light
+    // up, not sit in whatever half-blink the previous turn's arithmetic left it in.
+    blinkPhase  = tama.phase;
+    milliTokens = 0;
+    lastFrameMs = now;
+    bright      = true;
+  }
+
+  const uint16_t tps = decoding ? tama.decodeTps : prefilling ? tama.prefillTps : 0;
+  uint32_t flips = 0;
+  if (tps > 0) {
+    // tps x milliseconds is already milli-tokens, which is the unit that keeps this
+    // integer: a 30 Hz frame of a 9999 t/s model is under 330k of it.
+    milliTokens += (uint32_t)tps * (now - lastFrameMs);
+    lastFrameMs = now;
+    flips = milliTokens / HALF_BLINK_MT;
+    if (flips > 0) {
+      milliTokens -= flips * HALF_BLINK_MT;
+      if (flips & 1) bright = !bright;
+    }
+  } else {
+    // No rate yet -- a provider that reported no tokens, or the first turn -- so the
+    // lamp is simply on for the phase rather than blinking at a speed nobody measured.
+    lastFrameMs = now;
+    bright = true;
+  }
+
+  // The off half of a blink is the idle dim, not black: a lamp that went dark would
+  // read as the other one does when no phase is on, and the pair would stop being two
+  // independent indicators -- you could not tell "prefilling, currently off" from
+  // "nothing happening".
+  spr.fillRect(LAMP_X, LAMP_DECODE_Y,  LAMP_SIZE, LAMP_SIZE,
+               decoding   ? (bright ? 0x07E0 : 0x0080) : 0x0080);
+  spr.fillRect(LAMP_X, LAMP_PREFILL_Y, LAMP_SIZE, LAMP_SIZE,
+               prefilling ? (bright ? 0xFDE0 : 0x1060) : 0x1060);
+
+#ifdef BUDDY_CAPTURE
+  // A capture build can be asked what the lamp actually did, which is the only way to
+  // measure a blink: taking a picture of it resets the board, and a picture is one frame
+  // of a wave. Flips only, so the log stays readable.
+  if (flips > 0) {
+    static uint32_t flipCount = 0;
+    flipCount += flips;
+    Serial.printf("[lamp] flip #%lu t=%lu phase=%u tps=%u half=%lu\n",
+                  (unsigned long)flipCount, (unsigned long)now, (unsigned)tama.phase,
+                  (unsigned)tps, (unsigned long)(HALF_BLINK_MT / (tps ? tps : 1)));
+  }
+#endif
 }
 
 void drawHUD() {
@@ -1856,7 +1927,7 @@ void loop() {
     else if (clocking) drawClock();
     else if (displayMode == DISP_INFO) drawInfo();
     else if (displayMode == DISP_PET) drawPet();
-    else if (settings().hud) { drawHUD(); drawProviderBadge(); drawActivityLamps(); }
+    else if (settings().hud) { drawHUD(); drawProviderBadge(); drawActivityLamps(now); }
     if (resetOpen) drawReset();
     else if (settingsOpen) drawSettings();
     else if (menuOpen) drawMenu();
