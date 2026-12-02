@@ -65,7 +65,7 @@ MANIFEST = LOGOS / "SOURCES.json"
 HEADER = ROOT / "src" / "provider_badges.h"
 SOURCE = ROOT / "src" / "provider_badges.cpp"
 
-BIG = 56      # the 320px panel's badge
+BIG = 80      # the 320px panel: the pet's height, so the pair share a top edge
 SMALL = 24    # the 135px StampS3's badge, in the corner of the band
 
 # Marks come off rsvg-convert this wide (square, transparent) and are cropped to

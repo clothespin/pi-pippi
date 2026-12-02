@@ -160,13 +160,22 @@ def open_port(port: str):
 
 
 def capture(log, timeout: float, quiet: bool = False, pattern: bool = False,
-            dev_rows: bool = False):
+            dev_rows: bool = False, snapshot: str | None = None):
     payload: list[str] = []
     fingerprints: list[tuple[int, int, int]] = []
     meta: dict = {}
     begin = end = False
     got = 0
     deadline = time.time() + timeout
+    if snapshot:
+        # The state you asked for has to be on the glass before the panel is read,
+        # and the loop that draws runs ~17 Hz, so this is a pause rather than a wait
+        # for an ack. A bridge attached over BLE will happily repaint over it on its
+        # next dirty snapshot -- if the provider in the picture is not the one you
+        # named, that is what happened, not this line being ignored.
+        log.write((json.dumps(json.loads(snapshot)) + "\n").encode())
+        log.flush()
+        time.sleep(0.35)
     req = {"cmd": "shot"}
     if pattern:
         req["pattern"] = 1
@@ -279,6 +288,10 @@ def main(argv: list[str]) -> int:
                          "every row against the decoded frame: separates a bad read from a bad "
                          "encoder from a bad decoder")
     ap.add_argument("--selftest", action="store_true", help="check the decoder and the colour maths")
+    ap.add_argument("--snapshot", metavar="JSON",
+                    help="write this snapshot line to the device before reading the panel, so a "
+                         "state can be photographed without an agent session driving it "
+                         "(e.g. --snapshot '{\"provider\":\"anthropic\",\"total\":1}')")
     args = ap.parse_args(argv)
 
     if args.selftest:
@@ -289,7 +302,7 @@ def main(argv: list[str]) -> int:
     log = open_port(args.port)
     try:
         w, h, px, meta = capture(log, args.timeout, quiet=args.ascii, pattern=pattern,
-                                 dev_rows=args.verify_rows)
+                                 dev_rows=args.verify_rows, snapshot=args.snapshot)
     finally:
         try:
             deadline = time.time() + 0.25
