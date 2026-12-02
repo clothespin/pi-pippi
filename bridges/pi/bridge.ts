@@ -162,6 +162,15 @@ export interface BridgeConfig {
    * you nothing.
    */
   tag?: string;
+  /**
+   * How long a question on the panel outlives a link that dropped underneath it.
+   *
+   * The alternative -- calling the question off the moment the link wobbles -- throws away
+   * the answer the human is about to press, because the panel keeps showing a dialog it
+   * was never told to clear. See `holdPromptThroughDrop`. Short enough that a buddy which
+   * is genuinely gone still ends up asking in the terminal.
+   */
+  promptLinkGraceMs: number;
 }
 
 export const DEFAULT_CONFIG: BridgeConfig = {
@@ -175,6 +184,7 @@ export const DEFAULT_CONFIG: BridgeConfig = {
   claimPreDelayMs: 250,
   reclaimMs: 120_000,
   reclaimFirstMs: 2_000,
+  promptLinkGraceMs: 20_000,
 };
 
 export interface ApprovalRequest {
@@ -218,6 +228,22 @@ const MASK_TTL_NO_TIMEOUT_MS = 300_000;
 
 /** How often a claim waiting on somebody else's question asks whether it is over. */
 const MASK_POLL_MS = 250;
+
+/**
+ * How long a question must have been on the panel before a dropped link counts as something
+ * to wait out rather than as a buddy that is gone.
+ *
+ * The bridge cannot ask the radio whether a snapshot landed: a link that is dead but which
+ * BlueZ has not noticed yet looks identical, from here, to one that died a second after the
+ * panel drew the question, and the transport only reports the gap some time after the write.
+ * So the only evidence available is how long the question has been up. Under this much time
+ * nobody has read it, let alone answered it, and holding it buys nothing while a tool call
+ * waits; over it, a finger may already be on the button and the question rides the drop.
+ *
+ * Exported for tests, which have to sit past the window to ask the question they are really
+ * asking; a copy of the number in a test file is a number that drifts.
+ */
+export const PROMPT_UNSEEN_MS = 1_000;
 
 /** How long a mask outlives its last refresh. */
 function maskTtlFor(config: BridgeConfig): number {
@@ -309,6 +335,34 @@ export class BuddyBridge {
     hint: string;
     resolve: (outcome: ApprovalOutcome) => void;
   };
+  /**
+   * The last approval this session closed, as `<id> → <outcome> (<why>)`.
+   *
+   * Diagnostics, and the only answer to the one approval failure that is otherwise
+   * unobservable: the human presses A, the device answers, and the bridge has already
+   * stopped asking -- so it logs "unknown prompt" and the tool call sits in a terminal
+   * waiting for an answer the human believes it already got. Naming the outcome that
+   * closed the question is what tells a dropped decision apart from a late one.
+   */
+  private lastPromptClosed?: string;
+  /** See `holdPromptThroughDrop`: armed when the link goes down with a question open. */
+  private promptGrace?: ReturnType<typeof setTimeout>;
+  /**
+   * A question this bridge put on the panel, and which the panel therefore has. The
+   * difference matters the moment the link goes: a question the panel is holding may
+   * already be answered by a finger on **A**, while one that never arrived is merely
+   * undeliverable. Set when a snapshot carrying the live prompt id went out over a live
+   * link; cleared with the question.
+   */
+  private promptOnPanel = false;
+  /**
+   * When the question appeared on the panel, or undefined if it never did. A question that
+   * has been up for less than `PROMPT_UNSEEN_MS` has not been seen by anyone, let alone
+   * answered, and that is what separates "the link wobbled under a question somebody may
+   * already have answered" from "this buddy is gone" -- which the bridge cannot tell apart
+   * at write time, because a link BlueZ has not noticed dying looks identical from here.
+   */
+  private promptDrawnAt?: number;
   private gateChain: Promise<void> = Promise.resolve();
   private pendingAcks = new Map<string, { resolve: (msg: Record<string, unknown>) => void }>();
   private keepalive?: ReturnType<typeof setInterval>;
@@ -451,7 +505,7 @@ export class BuddyBridge {
     this.sessionOpen = false;
     this.endReclaim();
     this.stopTimers();
-    this.rejectActivePrompt("unavailable");
+    this.rejectActivePrompt("unavailable", "this session is closing");
     if (wasOpen && this.connected) {
       // Say goodbye. A total:0 snapshot tells the pet the session closed now,
       // instead of leaving it on "busy" until its ~30s snapshot timeout.
@@ -951,6 +1005,14 @@ export class BuddyBridge {
     this.lastSnapshotAt = Date.now();
     const line = encodeSnapshot(this.buildSnapshot());
     this.transport.write(line);
+    // Written, not merely composed: this is the point at which the panel has the question
+    // and a press on it means something. `buildSnapshot` puts the live prompt in its own
+    // snapshots, so the id is the test -- an old question in a late snapshot must not
+    // vouch for a new one.
+    if (this.activePrompt && line.includes(this.activePrompt.id)) {
+      this.promptOnPanel = true;
+      this.promptDrawnAt ??= Date.now();
+    }
   }
 
   /**
@@ -1005,6 +1067,9 @@ export class BuddyBridge {
 
   private handleTransportState(state: TransportState): void {
     if (state.connected) {
+      // The question, if there is one, is on the panel again -- see holdPromptThroughDrop.
+      clearTimeout(this.promptGrace);
+      this.promptGrace = undefined;
       // Transports may repeat the same state; re-running the burst would put
       // duplicate time/owner/status/snapshot frames on the wire.
       if (this.linkUp) return;
@@ -1036,7 +1101,12 @@ export class BuddyBridge {
         if (this.chaseable()) this.armReclaim();
         else void this.transport.close().catch(() => undefined);
       }
-      this.rejectActivePrompt("unavailable");
+      // The link went away with a question up. It does not answer it, so an answer can
+      // no longer arrive *for now* -- but the panel still shows the question, so the
+      // question is not over either. See holdPromptThroughDrop for why this stopped being
+      // a `rejectActivePrompt`, and note the ordering: the snapshot that re-draws it is
+      // sent by the up branch, which is also where the grace is cancelled.
+      this.holdPromptThroughDrop();
     }
   }
 
@@ -1234,10 +1304,22 @@ export class BuddyBridge {
       const decision = line as unknown as PermissionDecision;
       const active = this.activePrompt;
       if (!active || decision.id !== active.id) {
-        this.events.onLog?.("warn", `ignoring decision for unknown prompt ${decision.id}`);
+        // An error, not a warning, and it reaches the window: a human pressed a button on
+        // the device, saw the pet acknowledge it, and nothing happened to their tool call.
+        // Silent is the one thing this branch may not be.
+        this.events.onLog?.(
+          "error",
+          `answer for ${decision.id} arrived while ${
+            active ? `a different question was open (${active.id})` : "no question was open"
+          }` +
+            (this.lastPromptClosed ? `; the last question closed as ${this.lastPromptClosed}` : "") +
+            ". The tool call is still waiting where it was asked.",
+        );
         return;
       }
-      active.resolve(decision.decision === "once" ? "once" : "deny");
+      const outcome = decision.decision === "once" ? "once" : "deny";
+      this.events.onLog?.("info", `${decision.id} answered ${outcome} on the buddy`);
+      active.resolve(outcome);
       return;
     }
     // Anything else (unexpected cmd, future firmware events) is just liveness.
@@ -1411,10 +1493,17 @@ export class BuddyBridge {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
 
-      const finish = (outcome: ApprovalOutcome) => {
+      const finish = (outcome: ApprovalOutcome, why = "") => {
         if (settled) return;
         settled = true;
+        this.lastPromptClosed = `${id} → ${outcome}${why ? ` (${why})` : ""}`;
         clearTimeout(timer);
+        // The question is answered, so a link that went down underneath it has no more
+        // claim on anyone's attention.
+        clearTimeout(this.promptGrace);
+        this.promptGrace = undefined;
+        this.promptOnPanel = false;
+        this.promptDrawnAt = undefined;
         this.board.clearMask();
         request.signal?.removeEventListener("abort", onAbort);
         controller.abort();
@@ -1422,9 +1511,15 @@ export class BuddyBridge {
         this.sendSnapshot(true);
         resolve(outcome);
       };
-      const onAbort = () => finish("unavailable");
+      // pi's own abort signal, which is the agent's, not the human's: a new message, an
+      // Escape, or anything else that cancels the tool call lands here. It is worth
+      // naming in the log because it is the one path where the buddy's answer can arrive
+      // for a question this session has already given up on.
+      const onAbort = () => finish("unavailable", "pi called off the tool call");
 
       this.activePrompt = { id, tool, hint, resolve: finish };
+      this.promptOnPanel = false;
+      this.promptDrawnAt = undefined;
       request.signal?.addEventListener("abort", onAbort, { once: true });
       // Mask, then draw, and only once. The mtime of that file is when the question
       // started -- the same instant the pet's own dialog starts -- and every party
@@ -1448,7 +1543,7 @@ export class BuddyBridge {
         // process the loop empties, node exits with the await abandoned, and the session
         // side of an approval waits forever while the device clears its own prompt on
         // schedule. Anything that resolves a promise somebody is holding is a handle.
-        timer = setTimeout(() => finish("timeout"), this.config.approvalTimeoutMs);
+        timer = setTimeout(() => finish("timeout", "no answer in time"), this.config.approvalTimeoutMs);
       }
 
       if (request.localPrompt) {
@@ -1456,7 +1551,7 @@ export class BuddyBridge {
           .then(() => request.localPrompt!(controller.signal))
           .then((answer) => {
             if (answer === null || answer === undefined) return;
-            finish(answer ? "once" : "deny");
+            finish(answer ? "once" : "deny", "answered in the terminal");
           })
           .catch(() => {
             /* no local answer; the device and the timeout still apply */
@@ -1465,9 +1560,62 @@ export class BuddyBridge {
     });
   }
 
-  private rejectActivePrompt(outcome: ApprovalOutcome): void {
+  private rejectActivePrompt(outcome: ApprovalOutcome, why: string): void {
+    const id = this.activePrompt?.id;
+    if (id) {
+      this.lastPromptClosed = `${id} → ${outcome} (${why})`;
+      this.events.onLog?.("warn", `calling off ${id}: ${why}`);
+    }
     this.activePrompt?.resolve(outcome);
     this.activePrompt = undefined;
+  }
+
+  /**
+   * The link went down with a question outstanding. The question stays open.
+   *
+   * It used to be called off here, and that was wrong in a way the panel cannot show:
+   * the device keeps drawing a question it was never told to clear, the human presses A,
+   * the answer arrives for a prompt this session stopped tracking -- and the tool call is
+   * still waiting in a terminal, for a decision they believe they already gave. A button
+   * press on a screen that still shows the question is a fact about the world, and the
+   * bridge has no business disagreeing with it.
+   *
+   * So the prompt rides the drop. `handleTransportState` sends a snapshot when the link
+   * comes back and `buildSnapshot` derives the prompt from `activePrompt`, so the same
+   * question with the same id goes back to the panel and an answer to it resolves again.
+   * The grace timer is what keeps a buddy that is really gone from turning that into an
+   * infinite wait, and it is the only thing standing between `approvalTimeoutMs: 0` and a
+   * tool call that never ends because a device was switched off.
+   */
+  private holdPromptThroughDrop(): void {
+    const active = this.activePrompt;
+    if (!active || this.promptGrace) return;
+    const grace = this.config.promptLinkGraceMs;
+    const drawnFor = this.promptDrawnAt === undefined ? -1 : Date.now() - this.promptDrawnAt;
+    if (!this.promptOnPanel || grace <= 0 || drawnFor < PROMPT_UNSEEN_MS) {
+      // Either the panel never had it, or it has had it for less than a second: nobody could
+      // have answered it yet, so there is no press in flight to honour. A buddy that cannot
+      // be reached is undeliverable, which is not the same as unanswered, and the session
+      // should hear that now rather than after a grace nobody could use. (The transport
+      // reports a dead link late, so "how long the question was up" is the only evidence this
+      // side of the radio has that the question was ever drawn at all.)
+      this.rejectActivePrompt("unavailable", "the link went down before anyone could answer");
+      return;
+    }
+    // The approval timer keeps running. It is the human's deadline for answering, not the
+    // radio's, and a second of Bluetooth is not a reason to hand them more time: pausing it
+    // would need the timer hoisted out of `runApproval` into a field and a resume path, for a
+    // story ("the radio ate my timeout") nobody acting on the outcome cares about. What the
+    // grace adds on top is a second, shorter bound, and it is the one that decides what a
+    // buddy that never comes back is called -- `unavailable`, not `timeout`.
+    this.events.onLog?.(
+      "info",
+      `link dropped with ${active.id} on the panel; holding the question for ${Math.round(grace / 1000)}s`,
+    );
+    this.promptGrace = setTimeout(() => {
+      this.promptGrace = undefined;
+      this.rejectActivePrompt("unavailable", `the buddy had not come back in ${Math.round(grace / 1000)}s`);
+    }, grace);
   }
 
   // ------------------------------------------------------------- turn events

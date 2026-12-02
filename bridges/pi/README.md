@@ -125,11 +125,27 @@ question), and the terminal dialog now closes on the same clock rather than
 waiting out a human who has left the desk. An expired dialog is not a denial --
 it is the absence of an answer, and the call stays blocked either way.
 
-If this session cannot ask the human, the call is *not* silently allowed. A
-link that drops mid-approval, or a session that does not hold the buddy, falls
-back to pi's confirm dialog in that session's terminal, which is still ours.
-Only when there is no terminal to ask in either (headless `pi -p`, no `--mode`
+If this session cannot ask the human, the call is *not* silently allowed. A session that
+does not hold the buddy falls back to pi's confirm dialog in that session's terminal, which
+is still ours. Only when there is no terminal to ask in either (headless `pi -p`, no `--mode`
 UI) does the call go through, with a warning, rather than deadlock pi.
+
+A link that drops **mid**-approval does not fall back at all: the question stays open. The
+panel keeps showing a dialog it was never told to clear -- the snapshot that would clear it
+had nowhere to go -- so calling the question off the instant the radio wobbled meant the
+human pressed **A**, watched the pet acknowledge it, and the answer arrived for a question
+this session had stopped tracking. The tool call then waited in a terminal for a decision
+they were sure they had already given, and the log line said nothing a human could act on. So
+the prompt outlives the drop (`promptLinkGraceMs`, default 20s), keeps its id, and goes back
+to the panel when the link does -- which is what makes the answer match. Two things still end
+the wait: the grace, which reports `unavailable` (undeliverable, not unanswered) if the buddy
+has not come back; and the approval timeout, which is the human's clock and keeps running
+because a second of Bluetooth is not extra time to answer in. A question that was on the
+panel for less than a second when the link went is treated as never drawn -- nobody could have
+answered it yet, and that case must report immediately rather than after a grace nobody could
+use. And when a decision does arrive for a question this session is not holding, it is logged
+at error with the outcome that closed the last one, because that is the only sign there is
+that a button was pressed and thrown away.
 
 **One gated turn is one claim, and one failure is one message.** pi runs the tool
 calls of an assistant turn concurrently, so five gated calls arrive at once and each

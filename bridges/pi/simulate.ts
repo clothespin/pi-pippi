@@ -112,22 +112,48 @@ class FakeBuddy {
     if (line.prompt !== undefined) {
       const prompt = line.prompt as Record<string, unknown>;
       const id = prompt.id === undefined ? undefined : String(prompt.id);
+      // Any question still owed that is not this one has been replaced on the panel, and
+      // a buddy that answers a question nobody is asking is a bug in the toy.
+      this.cancelOwed(id);
       if (this.autoDecision && id && id !== this.pendingPrompt) {
         this.pendingPrompt = id;
         this.scheduleDecision(id, this.autoDecision);
       }
       return [];
     }
-    // Snapshots and time sync need no reply.
+    // A snapshot with no prompt means the panel cleared the question. Whatever answer was
+    // counted out for it belongs to a screen that no longer shows it, and sending it would
+    // let the toy invent a decision the human never made.
+    this.pendingPrompt = undefined;
+    this.cancelOwed();
+    // Time sync and the rest of a plain snapshot need no reply.
     return [];
   }
 
+  /** Answers this stand-in has promised and not yet sent, by the prompt they answer. */
+  private readonly owed = new Map<string, ReturnType<typeof setTimeout>>();
+
   private scheduleDecision(id: string, decision: string): void {
     const timer = setTimeout(() => {
+      this.owed.delete(id);
       this.emitLine({ cmd: "permission", id, decision });
     }, this.autoDelayMs);
     // Never hold the process open for a prompt nobody answered.
     timer.unref?.();
+    this.owed.set(id, timer);
+  }
+
+  /**
+   * Forget every promised answer except `keep` -- which is nothing at all when the panel
+   * has cleared the question. Pairs with the device's own behaviour: a real panel erases
+   * the dialog the moment a snapshot arrives without a prompt in it.
+   */
+  private cancelOwed(keep?: string): void {
+    for (const [id, timer] of [...this.owed]) {
+      if (id === keep) continue;
+      clearTimeout(timer);
+      this.owed.delete(id);
+    }
   }
 }
 
