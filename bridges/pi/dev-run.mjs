@@ -1,21 +1,21 @@
 #!/usr/bin/env node
 /**
- * Manual harness for the pi Buddy bridge — runs the real transport and bridge
+ * Manual harness for the pi Pippi bridge — runs the real transport and bridge
  * without pi, so you can watch the wire and prove the setup works.
  *
  *   node bridges/pi/dev-run.mjs               # simulator: connect, snapshot, approval
  *   node bridges/pi/dev-run.mjs --smoke       # same, but assert and exit 0/1
- *   node bridges/pi/dev-run.mjs --ble --scan  # real radio: scan for buddies
+ *   node bridges/pi/dev-run.mjs --ble --scan  # real radio: scan for pippis
  *   node bridges/pi/dev-run.mjs --ble --target AA:BB:CC:DD:EE:FF --keep
  *
  * Useful environment variables (see README.md):
- *   PI_BUDDY_WIRE_LOG    append every device line (prefixed tx/rx) to a file
- *   PI_BUDDY_AUTO_ANSWER once|deny  simulator answers prompts by itself
- *   PI_BUDDY_CLAIM_DIR   where the claim stamps live (tmpfs by default)
+ *   PI_PIPPI_WIRE_LOG    append every device line (prefixed tx/rx) to a file
+ *   PI_PIPPI_AUTO_ANSWER once|deny  simulator answers prompts by itself
+ *   PI_PIPPI_CLAIM_DIR   where the claim stamps live (tmpfs by default)
  */
 
 import { BluezTransport } from "./ble.ts";
-import { BuddyBridge, MemoryStateStore } from "./bridge.ts";
+import { PippiBridge, MemoryStateStore } from "./bridge.ts";
 import { ClaimBoard } from "./claims.ts";
 import { SimTransport } from "./simulate.ts";
 
@@ -48,9 +48,9 @@ const frame = (event, line) => console.log(`${event} ${JSON.stringify(line)}`);
 // proves the approval round-trip. --no-auto leaves the prompt to the timeout.
 let expectedDecision = "timeout";
 if (mode === "simulate" && !has("--no-auto")) {
-  process.env.PI_BUDDY_AUTO_ANSWER ??= "once";
-  process.env.PI_BUDDY_AUTO_DELAY_MS ??= "200";
-  expectedDecision = process.env.PI_BUDDY_AUTO_ANSWER;
+  process.env.PI_PIPPI_AUTO_ANSWER ??= "once";
+  process.env.PI_PIPPI_AUTO_DELAY_MS ??= "200";
+  expectedDecision = process.env.PI_PIPPI_AUTO_ANSWER;
 }
 
 // The board is the harness's, not the transport's: this is the file people run
@@ -79,13 +79,13 @@ try {
     for (const device of results) console.log(`  ${device.address}  ${device.name || "(no name)"}  ${device.rssi ?? ""}`);
     check("scan returned a result", mode === "ble" ? results.length >= 0 : results.length === 1, `${results.length} device(s)`);
   } else {
-    const target = valueOf("--target", process.env.PI_BUDDY_DEVICE);
+    const target = valueOf("--target", process.env.PI_PIPPI_DEVICE);
     // The bridge narrates the link policy (a reclaim says so), and a harness that
     // only listened to the transport would watch it happen without hearing a word.
     // It also has to be built and started before the link comes up: the reclaim
     // policy is keyed on the edge from connected to not, and a bridge that
     // subscribes after the connect never saw one to begin with.
-    const bridge = new BuddyBridge(transport, new MemoryStateStore(), { onLog: log });
+    const bridge = new PippiBridge(transport, new MemoryStateStore(), { onLog: log });
     await bridge.start({
       claimBoard,
       owner: "Dev",

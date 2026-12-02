@@ -13,7 +13,7 @@ import { test } from "node:test";
 
 import { classifyToolCall, previewInput } from "../approvals.ts";
 
-const CWD = join(sep, "work", "m5stack-desktop-buddy");
+const CWD = join(sep, "work", "pi-pippi");
 
 /** Gate decision for a write of `path`, as if the session ran in CWD. */
 const write = (path: string, cwd: string | undefined = CWD) =>
@@ -43,13 +43,13 @@ test("relative paths resolve against the session cwd", () => {
 test("the workspace root itself is inside", () => {
   free(CWD);
   free(`${CWD}${sep}`);
-  free(join(CWD, "..", "m5stack-desktop-buddy", "src", "x.cpp"));
+  free(join(CWD, "..", "pi-pippi", "src", "x.cpp"));
 });
 
 test("a sibling sharing the workspace's name prefix is outside", () => {
   // startsWith() read these as descendants of the workspace.
   gated(`${CWD}-evil/x.txt`);
-  gated(join(CWD, "..", "m5stack-desktop-buddy-evil", "x.txt"));
+  gated(join(CWD, "..", "pi-pippi-evil", "x.txt"));
 });
 
 test("scratch directories are never gated", () => {

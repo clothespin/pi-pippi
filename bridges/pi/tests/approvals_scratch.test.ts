@@ -17,7 +17,7 @@ import { after, before, test } from "node:test";
 import { classifyToolCall, previewInput, splitSegments } from "../approvals.ts";
 
 /** Never created on disk; only compared against. Not under any scratch root. */
-const CWD = join(sep, "work", "buddy-approvals");
+const CWD = join(sep, "work", "pippi-approvals");
 
 let mine = ""; // a scratch directory we own
 let mineDeep = ""; // ...several levels inside it
@@ -34,7 +34,7 @@ const ownerOf = (path: string): number => {
 };
 
 before(() => {
-  mine = mkdtempSync(join(tmpdir(), "buddy-scratch-"));
+  mine = mkdtempSync(join(tmpdir(), "pippi-scratch-"));
   mineDeep = join(mine, "nested", "build");
   mkdirSync(mineDeep, { recursive: true });
   // /tmp is world-writable, so what is in there is not necessarily ours; find a

@@ -1,5 +1,5 @@
 /**
- * BuddyBridge state machine tests, driven by a scripted fake transport.
+ * PippiBridge state machine tests, driven by a scripted fake transport.
  * No BLE, no pi, no timers longer than the test needs.
  *
  * Run: node --test bridges/pi/tests/
@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { askWithDeadline, BuddyBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
+import { askWithDeadline, PippiBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
 import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
 import { MAX_ENTRIES } from "../protocol.ts";
 
@@ -25,12 +25,12 @@ class FakeTransport implements BridgeTransport {
 
   async connect(): Promise<void> {
     this.connects++;
-    this.setState({ connected: true, name: "Fake-Buddy", address: "FA:KE" });
+    this.setState({ connected: true, name: "Fake-Pippi", address: "FA:KE" });
   }
 
   async claim(): Promise<void> {
     this.claims++;
-    this.setState({ connected: true, name: "Fake-Buddy", address: "FA:KE" });
+    this.setState({ connected: true, name: "Fake-Pippi", address: "FA:KE" });
   }
 
   async scan(): Promise<ScanResult[]> {
@@ -92,7 +92,7 @@ class FakeTransport implements BridgeTransport {
 function makeBridge(overrides: Partial<BridgeConfig> = {}) {
   const transport = new FakeTransport();
   const store = new MemoryStateStore();
-  const bridge = new BuddyBridge(transport, store);
+  const bridge = new PippiBridge(transport, store);
   return {
     bridge,
     transport,
@@ -200,7 +200,7 @@ test("ui prompts report waiting without a device-answerable prompt", () => {
 
 test("token counters accumulate and persist for the day", () => {
   const store = new MemoryStateStore();
-  const bridge = new BuddyBridge(new FakeTransport(), store);
+  const bridge = new PippiBridge(new FakeTransport(), store);
   bridge.noteAssistantUsage(120);
   bridge.noteAssistantUsage(30);
   assert.equal(bridge.buildSnapshot().tokens, 150);
@@ -212,7 +212,7 @@ test("token counters accumulate and persist for the day", () => {
 
 test("a stale day resets the daily counter but not the session total", () => {
   const store = new MemoryStateStore({ dayEpoch: 1_000_000, tokensToday: 9_999 });
-  const bridge = new BuddyBridge(new FakeTransport(), store);
+  const bridge = new PippiBridge(new FakeTransport(), store);
   bridge.noteAssistantUsage(5);
   const snapshot = bridge.buildSnapshot();
   assert.equal(snapshot.tokens, 5);
@@ -261,7 +261,7 @@ test("several approvals in one turn are one claim, and a dead radio says so once
   }
   const transport = new RadioThatNeverAnswers();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({
@@ -497,7 +497,7 @@ test("nothing is written while disconnected", () => {
 
 test("folder push follows the char_begin/file/chunk/file_end/char_end handshake", async () => {
   const transport = new FakeTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore());
+  const bridge = new PippiBridge(transport, new MemoryStateStore());
   await bridge.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
   await transport.connect();
 
@@ -560,7 +560,7 @@ test("folder push follows the char_begin/file/chunk/file_end/char_end handshake"
 
 test("folder push stops at the first failed ack", async () => {
   const transport = new FakeTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore());
+  const bridge = new PippiBridge(transport, new MemoryStateStore());
   await bridge.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
   await transport.connect();
   transport.write = (line: string) => {
@@ -616,7 +616,7 @@ test("stopping says goodbye with total:0", async () => {
 });
 
 test("the ctx gauge reads through the contextUsage provider", () => {
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore(), {
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore(), {
     contextUsage: () => 42.6,
   });
   assert.equal(bridge.buildSnapshot().ctx, 43);
@@ -632,23 +632,23 @@ test("ctx is left off when the window is unknown, not zeroed", () => {
     },
   ];
   for (const contextUsage of providers) {
-    const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore(), { contextUsage });
+    const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore(), { contextUsage });
     assert.equal("ctx" in bridge.buildSnapshot(), false, "an unknown window must not draw a gauge");
   }
   // With no provider at all (an older caller), the field is absent as well.
-  assert.equal("ctx" in new BuddyBridge(new FakeTransport(), new MemoryStateStore()).buildSnapshot(), false);
+  assert.equal("ctx" in new PippiBridge(new FakeTransport(), new MemoryStateStore()).buildSnapshot(), false);
 });
 
 test("explicit config wins over persisted state; persisted fills the rest", async () => {
   const store = new MemoryStateStore({ approvals: "off", device: "SA:VED", enabled: true });
   const transport = new FakeTransport();
-  const bridge = new BuddyBridge(transport, store);
+  const bridge = new PippiBridge(transport, store);
   await bridge.start({ approvals: "all", minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
   assert.equal(bridge.config.approvals, "all", "an explicit policy must not be overwritten by the saved one");
   assert.equal(bridge.config.device, "SA:VED", "unsupplied settings should come from disk");
   await bridge.stop();
 
-  const inherit = new BuddyBridge(new FakeTransport(), store);
+  const inherit = new PippiBridge(new FakeTransport(), store);
   await inherit.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
   assert.equal(inherit.config.approvals, "off", "with nothing explicit, the saved policy applies");
   await inherit.stop();
@@ -667,7 +667,7 @@ test("prefill is prompt tokens over time-to-first-token, decode is output over s
   t.mock.timers.enable({ apis: ["Date"] });
   // Not 0: the bridge uses 0 to mean "this mark was never made".
   t.mock.timers.setTime(EPOCH);
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
 
   bridge.noteResponseStart();
   t.mock.timers.tick(500); // 500ms to the first token
@@ -683,7 +683,7 @@ test("prefill is prompt tokens over time-to-first-token, decode is output over s
 test("cached prompt tokens count as prefill work", (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   t.mock.timers.setTime(EPOCH);
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
 
   bridge.noteResponseStart();
   t.mock.timers.tick(250);
@@ -697,7 +697,7 @@ test("cached prompt tokens count as prefill work", (t) => {
 test("speeds are a rolling mean, not the last response", (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   t.mock.timers.setTime(EPOCH);
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
 
   const respond = (outputTokens: number, streamMs: number): void => {
     bridge.noteResponseStart();
@@ -722,7 +722,7 @@ test("speeds are a rolling mean, not the last response", (t) => {
 test("unmeasured speeds are absent, and so are windows too short to mean anything", (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   t.mock.timers.setTime(EPOCH);
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
   assert.equal("prefill" in bridge.buildSnapshot(), false, "nothing timed yet: the pet draws n/a");
   assert.equal("decode" in bridge.buildSnapshot(), false);
 
@@ -748,7 +748,7 @@ test("unmeasured speeds are absent, and so are windows too short to mean anythin
 });
 
 test("a response never started is never timed", () => {
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
   bridge.noteResponseSpeed({ input: 1000, output: 1000 });
   assert.equal("prefill" in bridge.buildSnapshot(), false);
   assert.equal("decode" in bridge.buildSnapshot(), false);
@@ -763,7 +763,7 @@ test("a response never started is never timed", () => {
 test("phase reports which half of the response is in flight", (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   t.mock.timers.setTime(EPOCH);
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
 
   assert.equal("phase" in bridge.buildSnapshot(), false, "nothing in flight");
 
@@ -779,7 +779,7 @@ test("phase reports which half of the response is in flight", (t) => {
 });
 
 test("a phase is not reported for a session that is not running", () => {
-  const bridge = new BuddyBridge(new FakeTransport(), new MemoryStateStore());
+  const bridge = new PippiBridge(new FakeTransport(), new MemoryStateStore());
   bridge.noteResponseStart();
   const snapshot = bridge.buildSnapshot();
   // The device takes "nothing running" as the end of the light show regardless,
@@ -844,7 +844,7 @@ test("a tool call abandoned while asking takes the dialog with it", async () => 
 
 test("a stale bond ends the reclaim: a retry cannot delete a key", async () => {
   // The reclaim ladder exists for the two ways a link genuinely comes back -- the
-  // human walked the buddy to another window, or the board rebooted. A pairing this
+  // human walked the pippi to another window, or the board rebooted. A pairing this
   // host is not allowed to complete is neither: it fails identically forever, and
   // each attempt costs the panel a passkey printed for nobody. So the transport
   // saying "bond_stale" has to end the ladder, not another cycle of it.

@@ -1,5 +1,5 @@
 /**
- * On-disk bridge state: which buddy to reconnect to, and the daily output
+ * On-disk bridge state: which pippi to reconnect to, and the daily output
  * token counter (REFERENCE.md requires tokens_today to survive restarts and
  * reset at local midnight).
  */
@@ -14,7 +14,10 @@ import { sanitizeTag } from "./protocol.ts";
 
 export function defaultStateDir(): string {
   const base =
-    process.env.PI_BUDDY_STATE_DIR ??
+    process.env.PI_PIPPI_STATE_DIR ??
+    // "pi-buddy" is a storage key, not a brand: the directory holds state.json with
+    // the remembered device, the local-midnight token counter, the approvals policy
+    // and the /pippi off flag, and a renamed directory silently resets all of it.
     path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "pi-buddy");
   return base;
 }
@@ -60,7 +63,7 @@ export class FileStateStore implements StateStore {
 
 /** Owner first name: explicit env, then git identity, then the login name. */
 export function guessOwner(): string | undefined {
-  const explicit = process.env.PI_BUDDY_OWNER;
+  const explicit = process.env.PI_PIPPI_OWNER;
   if (explicit) return explicit.trim().split(/\s+/)[0];
   try {
     const name = execFileSync("git", ["config", "--get", "user.name"], {
@@ -79,10 +82,10 @@ export function guessOwner(): string | undefined {
  * Which pi window this is, as the pet can spell it: the working directory's
  * name, since that is what a person running several windows thinks in. Two
  * windows open in the same project get the same tag, which is honest -- the wire
- * has nothing better to say about them -- and PI_BUDDY_TAG / `/buddy tag <name>`
+ * has nothing better to say about them -- and PI_PIPPI_TAG / `/pippi tag <name>`
  * is how you tell them apart. Falls back to "pi" for a directory the device font
  * cannot draw (/ or a CJK path).
  */
 export function guessSessionTag(): string {
-  return sanitizeTag(process.env.PI_BUDDY_TAG ?? path.basename(process.cwd())) || "pi";
+  return sanitizeTag(process.env.PI_PIPPI_TAG ?? path.basename(process.cwd())) || "pi";
 }

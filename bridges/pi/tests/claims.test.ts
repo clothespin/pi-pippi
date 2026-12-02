@@ -1,5 +1,5 @@
 /**
- * The claim board itself: who may reach for the buddy, and on what evidence.
+ * The claim board itself: who may reach for the pippi, and on what evidence.
  *
  * The thorough version of these used to live in a Python file beside the worker;
  * this file is what remains now the radio lives in this process too, and it keeps
@@ -100,7 +100,7 @@ test("a session the human never typed into is last in line, not first", async ()
 
 test("a stamp from a dead session is debris", async () => {
   // Without this, a window that was killed instead of quit -- or one that crashed
-  // mid-claim -- holds the buddy from every other window forever, since nothing is
+  // mid-claim -- holds the pippi from every other window forever, since nothing is
   // coming to clean a tmpfs and mtime only moves forward.
   const f = new Fixture();
   f.b.touch();
@@ -151,7 +151,7 @@ test("junk in the directory is not a claim", async () => {
 
 test("a board that cannot be stamped refuses the claim, and says so once", () => {
   // A directory that cannot hold a stamp. Two things have to be true at once. It must
-  // not read as "somebody else is ahead of me" -- that would take the buddy away from
+  // not read as "somebody else is ahead of me" -- that would take the pippi away from
   // every window on the machine because of a permissions problem on a temporary
   // directory -- so a broken board is no rival. And it must not read as "claim away":
   // the stamp *is* the claim, so a session that could not write one did not acquire it
@@ -214,24 +214,24 @@ test("the shell one-liner is the same check", async () => {
 });
 
 test("defaultBoardDir follows the state directory it was given", async () => {
-  // A deployment that relocates PI_BUDDY_STATE_DIR has to move the board with it, or
+  // A deployment that relocates PI_PIPPI_STATE_DIR has to move the board with it, or
   // the two windows it is trying to arbitrate stop sharing one.
-  const state = process.env.PI_BUDDY_STATE_DIR;
-  const claims = process.env.PI_BUDDY_CLAIM_DIR;
+  const state = process.env.PI_PIPPI_STATE_DIR;
+  const claims = process.env.PI_PIPPI_CLAIM_DIR;
   try {
     // The suite runs with its own board (tests/sandbox_board.mjs), and that override
     // is the first thing defaultBoardDir() consults -- so it has to come off before
     // the fallback is worth asserting, or this test passes by reading the sandbox.
-    delete process.env.PI_BUDDY_CLAIM_DIR;
-    process.env.PI_BUDDY_STATE_DIR = "/tmp/state-here";
+    delete process.env.PI_PIPPI_CLAIM_DIR;
+    process.env.PI_PIPPI_STATE_DIR = "/tmp/state-here";
     assert.equal(defaultBoardDir(), "/tmp/state-here");
-    process.env.PI_BUDDY_CLAIM_DIR = "/tmp/claims-here";
+    process.env.PI_PIPPI_CLAIM_DIR = "/tmp/claims-here";
     assert.equal(defaultBoardDir(), "/tmp/claims-here");
   } finally {
-    if (state === undefined) delete process.env.PI_BUDDY_STATE_DIR;
-    else process.env.PI_BUDDY_STATE_DIR = state;
-    if (claims === undefined) delete process.env.PI_BUDDY_CLAIM_DIR;
-    else process.env.PI_BUDDY_CLAIM_DIR = claims;
+    if (state === undefined) delete process.env.PI_PIPPI_STATE_DIR;
+    else process.env.PI_PIPPI_STATE_DIR = state;
+    if (claims === undefined) delete process.env.PI_PIPPI_CLAIM_DIR;
+    else process.env.PI_PIPPI_CLAIM_DIR = claims;
   }
   assert.equal(typeof alive(process.pid), "boolean");
   assert.equal(alive(process.pid), true);

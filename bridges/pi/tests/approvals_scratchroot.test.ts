@@ -18,7 +18,7 @@ import { test } from "node:test";
 
 import { isScratchLocation } from "../approvals.ts";
 
-const CWD = join(sep, "work", "buddy-approvals");
+const CWD = join(sep, "work", "pippi-approvals");
 const at = (p: string) => isScratchLocation(p, CWD);
 
 test("scratch children are scratch", () => {

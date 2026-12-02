@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const CHILD = `
-import { BuddyBridge, MemoryStateStore } at BRIDGE;
+import { PippiBridge, MemoryStateStore } at BRIDGE;
 class Radio {
   constructor() { this.state = { connected: false }; this.listeners = []; }
   subscribe(l) { this.listeners.push(l); }
@@ -34,12 +34,12 @@ class Radio {
   write() {}
 }
 const radio = new Radio();
-const bridge = new BuddyBridge(radio, new MemoryStateStore(), {});
+const bridge = new PippiBridge(radio, new MemoryStateStore(), {});
 await bridge.start({
   approvals: "all",
   approvalTimeoutMs: 300,
   device: "AA:BB:CC:DD:EE:FF",
-  claimDir: process.env.PI_BUDDY_CLAIM_DIR,
+  claimDir: process.env.PI_PIPPI_CLAIM_DIR,
   minSnapshotGapMs: 0,
 });
 bridge.noteUserInput();

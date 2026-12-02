@@ -1,14 +1,14 @@
 /**
- * The claim board: who is allowed to connect to the buddy, decided by mtime.
+ * The claim board: who is allowed to connect to the pippi, decided by mtime.
  *
- * Two pi windows on one machine can each decide the buddy is theirs, and neither
+ * Two pi windows on one machine can each decide the pippi is theirs, and neither
  * can see it in the radio. BlueZ hands the ACL to whoever asks and leaves the
  * incumbent's connection alone, so a displaced session keeps a green status light,
  * keeps pushing snapshots at a device it is not attached to, and queues approval
  * prompts nobody there will ever answer. The bridge needs to know that for two
  * reasons: an approval that will never be seen should be asked in the terminal
  * instead, and a window that is not the leader has no business reconnecting to the
- * buddy behind anyone's back.
+ * pippi behind anyone's back.
  *
  * The protocol is a directory of files named by pid, with three rules:
  *
@@ -25,7 +25,7 @@
  *
  * Which is why the check reads `mtime` and not birth time: birth time never moves,
  * so a session stamping its file again -- which is the protocol, and the only way a
- * window takes the buddy back -- would be invisible to it, and whoever typed first
+ * window takes the pippi back -- would be invisible to it, and whoever typed first
  * would win forever. Not because birth time is unavailable: on this machine's tmpfs
  * `stat -c %W` reports a real creation time, so "it reads 0 on tmpfs" is true of
  * some systems and load-bearing on none of them.
@@ -61,7 +61,7 @@ import { tmpdir } from "node:os";
 const TIE_MS = 0;
 
 /**
- * How old a rival's stamp can be and still count as a claim on the buddy.
+ * How old a rival's stamp can be and still count as a claim on the pippi.
  *
  * Liveness is the real test -- a process that no longer exists cannot take the pet,
  * and one crash would otherwise freeze every other window out permanently, since
@@ -94,11 +94,11 @@ export interface BoardConfig {
 
 export function defaultBoardDir(): string {
   // Its own override first, then the directory the bridges already share so a
-  // deployment that relocates the buddy's state moves the board with it.
+  // deployment that relocates the pippi's state moves the board with it.
   return (
-    process.env.PI_BUDDY_CLAIM_DIR ??
-    process.env.PI_BUDDY_STATE_DIR ??
-    join(tmpdir(), "pi-buddy-claims")
+    process.env.PI_PIPPI_CLAIM_DIR ??
+    process.env.PI_PIPPI_STATE_DIR ??
+    join(tmpdir(), "pi-pippi-claims")
   );
 }
 
@@ -140,17 +140,17 @@ export type Verdict =
  * says whether the question is still a question. That is the whole protocol, which is
  * why there is nothing to hand back, nothing to time out on this session's clock, and
  * nothing a crashed session can leave behind: a mask whose owner died stops being a
- * mask by subtraction, and the buddy comes back around by itself.
+ * mask by subtraction, and the pippi comes back around by itself.
  *
  * It is also why the mask is written once and never refreshed. Refreshing it moves the
  * start time, and a start time that moves is a deadline that never arrives -- an
- * approval would outlive its own timeout and keep every other window off the buddy for
+ * approval would outlive its own timeout and keep every other window off the pippi for
  * as long as it kept breathing.
  */
 const MASK_NAME = "APPROVAL";
 
 
-/** One session's stamp: who, and when they were last asked for the buddy. */
+/** One session's stamp: who, and when they were last asked for the pippi. */
 interface Stamp {
   pid: number;
   at: number;
@@ -312,7 +312,7 @@ export class ClaimBoard {
   }
 
   /**
-   * Say this session wanted the buddy, now. Called on human input, before anything
+   * Say this session wanted the pippi, now. Called on human input, before anything
    * else is known.
    *
    * False means the stamp is not there: the board refused the write. That is not a
@@ -361,13 +361,13 @@ export class ClaimBoard {
   }
 
   /**
-   * May this session claim the buddy? False names the process that got there
+   * May this session claim the pippi? False names the process that got there
    * first: a human decision made in a window this one cannot see, which is exactly
    * the thing no part of the radio stack will report.
    *
    * Our own stamp is the floor, not a tiebreaker, and having no stamp at all is the
    * oldest position on the board rather than a free pass: a session that has never
-   * been typed at has no claim on the buddy. Stamps landing on exactly the same
+   * been typed at has no claim on the pippi. Stamps landing on exactly the same
    * instant go to the higher pid -- a case one human cannot produce, kept so that the
    * comparison is total; see `beats`.
    */
@@ -387,7 +387,7 @@ export class ClaimBoard {
         s.pid !== this.pid &&
         now - s.at <= this.rivalTtlMs &&
         // A stamp from a dead session is not a claim, and treating it as one is how
-        // a window that was killed instead of quit keeps the buddy from everyone.
+        // a window that was killed instead of quit keeps the pippi from everyone.
         this.isAlive(s.pid),
     );
     const newest = rivals[rivals.length - 1];
@@ -407,7 +407,7 @@ export class ClaimBoard {
     // board -- who to tell to stop, who to tell to go -- is the answer the sessions
     // themselves are acting on. Freshness and liveness both, not either: a stamp in
     // the TTL from a dead process is debris, and a live process that has not been
-    // asked for the buddy in five minutes is not claiming it.
+    // asked for the pippi in five minutes is not claiming it.
     const now = Date.now();
     const live = this.stamps().filter(
       (s) => now - s.at <= this.rivalTtlMs && this.isAlive(s.pid),
@@ -416,7 +416,7 @@ export class ClaimBoard {
   }
 
   /**
-   * Has a human ever asked for the buddy in this session? Not "may I claim" --
+   * Has a human ever asked for the pippi in this session? Not "may I claim" --
    * `check()` answers that -- but whether there is a claim here at all. A session
    * that has never been typed at has nothing to spend on taking the pet back after
    * it fell over by itself, however much it would like to.

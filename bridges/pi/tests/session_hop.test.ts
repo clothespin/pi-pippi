@@ -1,12 +1,12 @@
 /**
- * Session hopping: several pi processes, one buddy, and the human's Enter is the
- * only thing that moves it -- unless the buddy let go by itself, which nobody
+ * Session hopping: several pi processes, one pippi, and the human's Enter is the
+ * only thing that moves it -- unless the pippi let go by itself, which nobody
  * should have to press a key for.
  *
  * These assert ownership, not rendering: who may connect, who must not, and what
  * a blocked tool call does when the pet belongs to another window. The radio and
  * BlueZ are replaced by a fake transport that records every attempt to reach it,
- * including what a scan can see: a buddy another window is holding has stopped
+ * including what a scan can see: a pippi another window is holding has stopped
  * advertising, which is how the bridge tells "free to take" from "someone is
  * already using it".
  *
@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
-import { BuddyBridge, MemoryStateStore } from "../bridge.ts";
+import { PippiBridge, MemoryStateStore } from "../bridge.ts";
 import { ClaimBoard } from "../claims.ts";
 import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
 
@@ -32,13 +32,13 @@ class HopTransport implements BridgeTransport {
   closes = 0;
   /** True when another session is holding the link: a claim never lands. */
   heldByOther = false;
-  /** True when the buddy is unreachable: a claim never answers, like a dead radio. */
+  /** True when the pippi is unreachable: a claim never answers, like a dead radio. */
   hangClaims = false;
-  /** What a scan sees. A buddy a window is holding has stopped advertising. */
+  /** What a scan sees. A pippi a window is holding has stopped advertising. */
   advertising = true;
   scans = 0;
   /**
-   * The buddy is gone but BlueZ has not noticed: every write goes to a socket with
+   * The pippi is gone but BlueZ has not noticed: every write goes to a socket with
    * nothing behind it. `bluetoothctl power off`, a battery that died, a pet walked
    * out of the world -- the session still says attached, and the only evidence is
    * that the write came back failing. Mirrors the transport, which reports the gap once
@@ -56,7 +56,7 @@ class HopTransport implements BridgeTransport {
   async connect(): Promise<void> {
     this.connects++;
     if (this.heldByOther) throw new Error("connection refused: device is connected to another host");
-    this.setState({ connected: true, address: "FA:KE:11:22:33:44", name: "Fake-Buddy" });
+    this.setState({ connected: true, address: "FA:KE:11:22:33:44", name: "Fake-Pippi" });
   }
 
   async claim(): Promise<void> {
@@ -67,13 +67,13 @@ class HopTransport implements BridgeTransport {
       // between claim and connect is invisible here; the counters carry it.
       this.heldByOther = false;
     }
-    this.setState({ connected: true, address: "FA:KE:11:22:33:44", name: "Fake-Buddy" });
+    this.setState({ connected: true, address: "FA:KE:11:22:33:44", name: "Fake-Pippi" });
   }
 
   async scan(): Promise<ScanResult[]> {
     this.scans++;
     if (!this.advertising) return [];
-    return [{ address: "FA:KE:11:22:33:44", name: "Fake-Buddy" }];
+    return [{ address: "FA:KE:11:22:33:44", name: "Fake-Pippi" }];
   }
 
   write(line: string): void {
@@ -125,13 +125,13 @@ class HopTransport implements BridgeTransport {
 const DEVICE = "FA:KE:11:22:33:44";
 
 /**
- * Chasing a dropped buddy is off by default, so every test that wants it says so.
+ * Chasing a dropped pippi is off by default, so every test that wants it says so.
  * The delays here are the test's own: the shipped ladder is in DEFAULT_CONFIG.
  */
 const CHASE = { reclaimMs: 60_000, reclaimFirstMs: 10 };
 
 function makeBridge(transport: HopTransport, config: Record<string, unknown> = {}) {
-  return new BuddyBridge(transport, new MemoryStateStore(), {}).start({
+  return new PippiBridge(transport, new MemoryStateStore(), {}).start({
     device: DEVICE,
     approvalTimeoutMs: 50,
     claimBudgetMs: 50,
@@ -145,7 +145,7 @@ const settle = (ms = 5) => new Promise<void>((resolve) => setTimeout(resolve, ms
 /**
  * A claim board of our own for the whole run, so that "another window" in a test
  * cannot stamp the real one -- which would have a test suite telling a live session
- * on this machine to stand down from its own buddy.
+ * on this machine to stand down from its own pippi.
  */
 const BOARD_DIR = mkdtempSync(join(tmpdir(), "hop-claims-"));
 
@@ -184,7 +184,7 @@ function typedAgo(board: ClaimBoard, seconds: number): void {
   utimesSync(board.pathFor(), at, at);
 }
 
-test("starting a session does not take the buddy", async () => {
+test("starting a session does not take the pippi", async () => {
   const transport = new HopTransport();
   await makeBridge(transport);
   // This is the whole point: a second pi window opening must not steal the pet
@@ -194,9 +194,9 @@ test("starting a session does not take the buddy", async () => {
   assert.equal(transport.claims, 0, "start() must not claim");
 });
 
-test("Enter in this session attaches the buddy", async () => {
+test("Enter in this session attaches the pippi", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE, claimBudgetMs: 50 });
   assert.equal(bridge.connected, false);
 
@@ -222,10 +222,10 @@ function unstampable(pid: number, onLog?: (message: string) => void): ClaimBoard
   return board;
 }
 
-test("a keystroke the board refused does not claim the buddy", async () => {
+test("a keystroke the board refused does not claim the pippi", async () => {
   const transport = new HopTransport();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({
@@ -237,7 +237,7 @@ test("a keystroke the board refused does not claim the buddy", async () => {
   bridge.noteUserInput();
   await settle();
   // Reaching for the radio on a claim that was never made is how two windows end up on
-  // one buddy, and it is what the refusal was for: yield, and let the next Enter ask.
+  // one pippi, and it is what the refusal was for: yield, and let the next Enter ask.
   assert.equal(transport.claims, 0, "no stamp, no claim");
   assert.equal(bridge.connected, false);
   assert.equal(bridge.reclaiming, false, "and nothing was armed to go and get it");
@@ -246,23 +246,23 @@ test("a keystroke the board refused does not claim the buddy", async () => {
 });
 
 test("a device choice outlives a claim that could not be made", async () => {
-  // `/buddy connect AA:BB:…` is two decisions, and only one of them failed: which pet
+  // `/pippi connect AA:BB:…` is two decisions, and only one of them failed: which pet
   // this window wants is the human's and is kept, whether the pet may be taken now is
   // the board's and is not.
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: unstampable(++nextPid), claimBudgetMs: 50 });
 
-  await bridge.connectTo(DEVICE, "Fake-Buddy");
+  await bridge.connectTo(DEVICE, "Fake-Pippi");
   await settle();
   assert.equal(bridge.config.device, DEVICE, "remembered");
   assert.equal(transport.claims, 0, "but not claimed");
   await bridge.stop();
 });
 
-test("a session already holding the buddy does not re-claim it", async () => {
+test("a session already holding the pippi does not re-claim it", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE });
   bridge.noteUserInput();
   await settle();
@@ -272,10 +272,10 @@ test("a session already holding the buddy does not re-claim it", async () => {
   assert.equal(transport.claims, 1);
 });
 
-test("a buddy that drops by itself is taken back without the human", async () => {
+test("a pippi that drops by itself is taken back without the human", async () => {
   const transport = new HopTransport();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE });
@@ -284,7 +284,7 @@ test("a buddy that drops by itself is taken back without the human", async () =>
   assert.equal(bridge.connected, true);
 
   // A reset, a flash, a battery swapped, a walk out of range: the link is gone and
-  // nobody was asked for it. The buddy is advertising, so it is waiting for someone.
+  // nobody was asked for it. The pippi is advertising, so it is waiting for someone.
   transport.setState({ connected: false });
   assert.equal(bridge.reclaiming, true, "the bridge should say it is working on it");
   await settle(30);
@@ -296,10 +296,10 @@ test("a buddy that drops by itself is taken back without the human", async () =>
   await bridge.stop();
 });
 
-test("a buddy another window is holding is left alone", async () => {
+test("a pippi another window is holding is left alone", async () => {
   const transport = new HopTransport();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE, reclaimMs: 120 });
@@ -307,14 +307,14 @@ test("a buddy another window is holding is left alone", async () => {
   await settle();
   assert.equal(bridge.connected, true);
 
-  // The link dies, and no scan can see the buddy: it is advertising to nobody,
+  // The link dies, and no scan can see the pippi: it is advertising to nobody,
   // because another window is connected to it. Chasing it would take the pet out of
   // the window the human is typing at, the one thing this design refuses -- so the
   // budget runs out instead and Enter stays the way back in.
   transport.advertising = false;
   transport.setState({ connected: false });
   await settle(300);
-  assert.equal(transport.claims, 1, "a buddy that is being held must not be claimed");
+  assert.equal(transport.claims, 1, "a pippi that is being held must not be claimed");
   assert.ok(transport.scans >= 2, "each attempt asks the radio before it reaches");
   assert.equal(bridge.reclaiming, false, "and then the chase runs out");
   assert.match(logs.join("\n"), /press Enter here/);
@@ -323,7 +323,7 @@ test("a buddy another window is holding is left alone", async () => {
 
 test("Enter during a chase is claimed at once, not queued behind a scan", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE, reclaimFirstMs: 10_000 });
   bridge.noteUserInput();
   await settle();
@@ -339,7 +339,7 @@ test("Enter during a chase is claimed at once, not queued behind a scan", async 
 test("a chase ends when the human says leave it alone", async () => {
   const transport = new HopTransport();
   transport.advertising = false;
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE, reclaimMs: 60_000 });
   bridge.noteUserInput();
   await settle();
@@ -347,7 +347,7 @@ test("a chase ends when the human says leave it alone", async () => {
   await settle(30);
   assert.equal(bridge.reclaiming, true);
 
-  // /buddy off stops the chase; /buddy forget stops wanting the device at all.
+  // /pippi off stops the chase; /pippi forget stops wanting the device at all.
   bridge.setEnabled(false);
   assert.equal(bridge.reclaiming, false);
   const claims = transport.claims;
@@ -356,13 +356,13 @@ test("a chase ends when the human says leave it alone", async () => {
   bridge.forgetDevice();
   bridge.setEnabled(true);
   await settle(40);
-  assert.equal(transport.claims, claims, "nothing after /buddy forget may reach for it");
+  assert.equal(transport.claims, claims, "nothing after /pippi forget may reach for it");
   await bridge.stop();
 });
 
 test("reclaim off is the shipped policy: the radio is let go and Enter is the way back", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE, reclaimMs: 0 });
   bridge.noteUserInput();
   await settle();
@@ -371,7 +371,7 @@ test("reclaim off is the shipped policy: the radio is let go and Enter is the wa
   transport.setState({ connected: false });
   assert.equal(bridge.reclaiming, false);
   await settle(40);
-  assert.equal(transport.claims, 1, "PI_BUDDY_RECLAIM=0 keeps the old policy");
+  assert.equal(transport.claims, 1, "PI_PIPPI_RECLAIM=0 keeps the old policy");
   assert.ok(transport.closes >= 1, "the transport must still be let go");
 
   bridge.noteUserInput();
@@ -382,7 +382,7 @@ test("reclaim off is the shipped policy: the radio is let go and Enter is the wa
 
 test("a session the human never typed in does not chase", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   // A background session reaches the device through an approval, never through a
   // keystroke. When the human's Enter takes the pet, that session must let go.
   await bridge.start({ claimBoard: window(), device: DEVICE, ...CHASE });
@@ -400,7 +400,7 @@ test("a session the human never typed in does not chase", async () => {
 
 /**
  * The board, as the bridge uses it: a drop is an accident only while nobody else
- * was asked for the buddy more recently. There is no second bridge in this test,
+ * was asked for the pippi more recently. There is no second bridge in this test,
  * because the protocol reads a directory and not a connection -- one stamp from
  * another pid is as good as another process, and a great deal less racy.
  */
@@ -408,7 +408,7 @@ test("a drop is not chased when another window was typed in since", async () => 
   const transport = new HopTransport();
   const logs: string[] = [];
   const here = window();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({ claimBoard: here, device: DEVICE, ...CHASE, reclaimFirstMs: 10 });
@@ -443,12 +443,12 @@ test("a drop is not chased when another window was typed in since", async () => 
 /**
  * One radio, shared by two bridges, so that claiming can be modelled as what it
  * does rather than what it returns: `release_link` drops the other process's ACL,
- * and for the length of a connect the buddy is advertising and free to see.
+ * and for the length of a connect the pippi is advertising and free to see.
  * HopTransport cannot show any of that -- it has one owner and never contradicts
  * it -- which is exactly how the livelock survived the single-transport tests.
  */
 class FakeRadio {
-  /** Wall-clock ms a claim spends connecting, during which the buddy advertises. */
+  /** Wall-clock ms a claim spends connecting, during which the pippi advertises. */
   claimLandsMs = 0;
   claims = 0;
   handovers = 0;
@@ -457,7 +457,7 @@ class FakeRadio {
    * else in this file can express that, and it is the case a real adapter
    * produces: BlueZ gives the pet to the second client and says nothing at all to
    * the first, whose connection object goes on saying `connected`. Every thing
-   * that session believes about the buddy is then stale in the one direction that
+   * that session believes about the pippi is then stale in the one direction that
    * matters -- it believes too much -- and only the shared claim record knows.
    */
   stealsSilently = false;
@@ -491,7 +491,7 @@ class FakeRadio {
     incumbent.report({ connected: false });
   }
 
-  /** An accident: the buddy fell off the link by itself, and is advertising again. */
+  /** An accident: the pippi fell off the link by itself, and is advertising again. */
   drop(): void {
     const incumbent = this.holder;
     if (!incumbent) return;
@@ -508,7 +508,7 @@ class FakeRadio {
     // sees exactly the drop that arms its own chase.
     this.release(by);
     this.holder = by;
-    by.report({ connected: true, address: DEVICE, name: "Fake-Buddy" });
+    by.report({ connected: true, address: DEVICE, name: "Fake-Pippi" });
   }
 
   releaseBy(by: RadioTransport): void {
@@ -520,7 +520,7 @@ class FakeRadio {
 
   /** What a scan sees, which is everything the bridge is allowed to know. */
   scan(): ScanResult[] {
-    return this.held ? [] : [{ address: DEVICE, name: "Fake-Buddy" }];
+    return this.held ? [] : [{ address: DEVICE, name: "Fake-Pippi" }];
   }
 }
 
@@ -593,7 +593,7 @@ async function onRadio(
 ) {
   const transport = radio.attach();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({ claimBoard: window(), 
@@ -610,7 +610,7 @@ async function onRadio(
 test("a claim that lands before the other window looks is not disturbed", async () => {
   // The production ratio: a claim takes 4-6s and the first chase waits 12s, so by
   // the time the losing window asks, the winning window's Enter has landed and the
-  // buddy is invisible. One human, typing in one window at a time, never sees a
+  // pippi is invisible. One human, typing in one window at a time, never sees a
   // theft -- which is the whole reason the grace is longer than a claim.
   const radio = new FakeRadio();
   radio.claimLandsMs = 20;
@@ -636,7 +636,7 @@ test("a claim that lands before the other window looks is not disturbed", async 
 test("a chase cannot overtake a touch, and does not try to", async () => {
   // The livelock in slow motion. B's Enter claims the pet; that claim is the drop
   // that arms A's chase; and A first looks while B is still connecting, so the scan
-  // reports a free buddy and taking it is the drop that arms B. No amount of scanning
+  // reports a free pippi and taking it is the drop that arms B. No amount of scanning
   // fixes that, because the scan is asked a question the radio cannot answer yet.
   // The board can: B touched after A, so A is refused before it claims, and the
   // human's Enter is left where they put it.
@@ -666,11 +666,11 @@ test("a question on the screen outranks a keystroke somewhere else", async () =>
   // off the screen: the asking session has a tool call parked on an answer, the other
   // one has a keystroke. So the question wins the ordering while it exists, and stops
   // winning the moment it does not -- which is the part worth testing, because a mask
-  // nobody puts down is how a crashed question grounds the buddy forever.
+  // nobody puts down is how a crashed question grounds the pippi forever.
   const transport = new HopTransport();
   const here = window();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({
@@ -712,11 +712,11 @@ test("a question on the screen outranks a keystroke somewhere else", async () =>
   assert.equal(other.check().allowed, true, "so the newest touch is the newest touch again");
 
   // And a claim interrupted by a human who changed their mind must not leave one up:
-  // the mask has to go with the question, or the buddy is out of circulation.
+  // the mask has to go with the question, or the pippi is out of circulation.
   const gone = new HopTransport();
   gone.hangClaims = true; // the radio never answers: the claim can only time out
   const goneBoard = window();
-  const goneBridge = new BuddyBridge(gone, new MemoryStateStore(), {});
+  const goneBridge = new PippiBridge(gone, new MemoryStateStore(), {});
   await goneBridge.start({
     claimBoard: goneBoard,
     device: DEVICE,
@@ -733,24 +733,24 @@ test("a question on the screen outranks a keystroke somewhere else", async () =>
   );
   assert.ok(
     Date.now() - goneAt < 1_000,
-    `the ask took ${Date.now() - goneAt}ms; the buddy side gives up long before that`,
+    `the ask took ${Date.now() - goneAt}ms; the pippi side gives up long before that`,
   );
   assert.equal(goneBoard.maskHeld(), undefined, "a dead claim does not keep its mask");
   await bridge.stop();
   await goneBridge.stop();
 });
 
-test("a question asked into a buddy that has stopped existing comes back", async () => {
+test("a question asked into a pippi that has stopped existing comes back", async () => {
   // The battery died. BlueZ did not hear about it, so the session is attached to an
   // ACL with nothing behind it, and it has just parked a tool call on a question that
   // nobody will ever read off a black screen. Without a report this waits out the whole
-  // approval timeout -- 60s of a grounded buddy, a masked board, and a human in another
+  // approval timeout -- 60s of a grounded pippi, a masked board, and a human in another
   // room -- and then blocks the call as a *timeout*, which reads as an unanswered
   // question rather than an undeliverable one.
   const transport = new HopTransport();
   const here = window();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level, message) => logs.push(message),
   });
   await bridge.start({
@@ -784,15 +784,15 @@ test("a question asked into a buddy that has stopped existing comes back", async
   const elapsed = Date.now() - started;
 
   assert.equal(outcome, "unavailable", "undeliverable, which is not the same as unanswered");
-  assert.ok(elapsed < 2_000, `took ${elapsed}ms to notice the buddy was gone`);
+  assert.ok(elapsed < 2_000, `took ${elapsed}ms to notice the pippi was gone`);
   assert.equal(here.maskHeld(), undefined, "a question that was never seen masks nothing");
   assert.equal(transport.sent.some((f) => f.prompt?.tool === "bash"), false, "nothing was drawn");
 });
 
-test("an approval takes the buddy from another session", async () => {
+test("an approval takes the pippi from another session", async () => {
   const transport = new HopTransport();
   transport.heldByOther = true;
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE, approvalTimeoutMs: 50, claimBudgetMs: 50, minSnapshotGapMs: 0 });
   assert.equal(bridge.connected, false);
 
@@ -872,7 +872,7 @@ test("a window the board refused stays refused", async () => {
   assert.equal(b.bridge.connected, true, "B has the pet");
   assert.equal(a.transport.claims, 1, `A was refused, claims=${a.transport.claims}`);
 
-  // The buddy drops for a reason that has nothing to do with either window.
+  // The pippi drops for a reason that has nothing to do with either window.
   radio.drop();
   await settle(120);
   assert.equal(a.transport.claims, 1, `a refused window does not reconsider, claims=${a.transport.claims}`);
@@ -883,7 +883,7 @@ test("a window the board refused stays refused", async () => {
 
 test("an approval does not wait on a radio that is not there", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   // No device configured: nothing to claim, so the caller falls back to the
   // terminal immediately instead of parking a tool call behind a scan.
   await bridge.start({ claimBoard: window(), approvals: "dangerous", approvalTimeoutMs: 50, claimBudgetMs: 50 });
@@ -897,7 +897,7 @@ test("an approval does not wait on a radio that is not there", async () => {
 
 test("approvals off asks nothing but still follows the human", async () => {
   const transport = new HopTransport();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), approvals: "off", device: DEVICE, claimBudgetMs: 50 });
   // Nothing needs asking, so nothing may be taken from another window for it.
   const outcome = await bridge.requestApproval({ tool: "bash", hint: "rm -rf /", localPrompt: async () => null });
@@ -910,10 +910,10 @@ test("approvals off asks nothing but still follows the human", async () => {
   assert.equal(transport.claims, 1);
 });
 
-test("a session that cannot reach the buddy stops trying on every call", async () => {
+test("a session that cannot reach the pippi stops trying on every call", async () => {
   const transport = new HopTransport();
   transport.hangClaims = true;
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({ claimBoard: window(), device: DEVICE, claimBudgetMs: 40, approvalTimeoutMs: 50 });
 
   const started = Date.now();
@@ -932,11 +932,11 @@ test("a session that cannot reach the buddy stops trying on every call", async (
   assert.equal(transport.claims, 1, "the cooldown should have skipped the claim");
 });
 
-test("a buddy taken in another window is let go, though our link never dropped", async () => {
+test("a pippi taken in another window is let go, though our link never dropped", async () => {
   const transport = new HopTransport();
   const ours = window();
   const logs: string[] = [];
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {
     onLog: (_level: string, message: string) => logs.push(message),
   });
   await bridge.start({
@@ -972,10 +972,10 @@ test("a buddy taken in another window is let go, though our link never dropped",
 });
 
 
-test("another window holding a question is not holding our buddy", async () => {
+test("another window holding a question is not holding our pippi", async () => {
   const transport = new HopTransport();
   const ours = window();
-  const bridge = new BuddyBridge(transport, new MemoryStateStore(), {});
+  const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   await bridge.start({
     claimBoard: ours,
     device: DEVICE,
@@ -990,7 +990,7 @@ test("another window holding a question is not holding our buddy", async () => {
   assert.equal(bridge.connected, true);
 
   // A mask says "somebody is waiting on a human", not "somebody owns the pet".
-  // Standing down for it would hand the buddy to whoever asked a question first,
+  // Standing down for it would hand the pippi to whoever asked a question first,
   // and the asking session would keep the answer it was already given.
   window().touchMask();
   await settle(120);

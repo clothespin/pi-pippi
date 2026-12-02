@@ -1,5 +1,5 @@
 /**
- * Buddy wire protocol: constants, payload types, and encoders that respect
+ * Pippi wire protocol: constants, payload types, and encoders that respect
  * the *device-side* buffer budgets.
  *
  * The budgets below are not style preferences. They come from the firmware, and
@@ -166,7 +166,7 @@ export interface Snapshot {
    * Generation speed, tokens per second, measured by the bridge:
    * `prefill` is prompt tokens divided by time-to-first-token, `decode` is
    * output tokens divided by streaming time. Both are rolling means over the
-   * last few responses (see BuddyBridge.noteResponseSpeed). Omitted until a
+   * last few responses (see PippiBridge.noteResponseSpeed). Omitted until a
    * response has been timed, so the pet draws "n/a" rather than 0/s.
    */
   prefill?: number;

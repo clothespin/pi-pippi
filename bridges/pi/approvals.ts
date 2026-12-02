@@ -107,7 +107,7 @@ const SCRATCH_DIRS = scratchRoots();
 /**
  * Is `abs` at or under `root`? Both must already be absolute and normalized
  * (resolve() does that). A prefix test is not the same thing: `startsWith(root)`
- * calls /work/m5stack-buddy-evil/x a descendant of /work/m5stack-desktop-buddy,
+ * calls /work/pi-pippi-evil/x a descendant of /work/pi-pippi,
  * and relative() has no such sibling confusion because it answers structurally.
  *
  * We never resolve the *target* against the filesystem. Only the roots get

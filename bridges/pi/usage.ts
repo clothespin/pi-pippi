@@ -271,7 +271,7 @@ export function usageReportSpec(spec: string, capturedAt = Date.now()): UsageRep
     providerId: "spec",
     providerName: "command line",
     capturedAt,
-    source: "PI_BUDDY_USAGE_SPEC",
+    source: "PI_PIPPI_USAGE_SPEC",
     semantics: { kind: "consumer-subscription", label: "specified" },
     buckets,
     metrics: [],
@@ -660,7 +660,7 @@ export class UsageService {
     return this.info;
   }
 
-  /** What the rows are showing, for /buddy status. */
+  /** What the rows are showing, for /pippi status. */
   describe(): string {
     const info = this.info;
     if (!info || info.meters.length === 0) return "no usage report";

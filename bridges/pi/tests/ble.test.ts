@@ -5,7 +5,7 @@
  * answers method calls and emits the signals the real adapter emits, which is the
  * only way the parts worth testing get tested at all -- that a link is only
  * reported up once it is actually up, that a line split across two notifications
- * is still one line, that a claim disconnects whoever holds the buddy first, and
+ * is still one line, that a claim disconnects whoever holds the pippi first, and
  * that a reconnect stops when another window's stamp is the newer one.
  *
  * Run: node --test bridges/pi/tests/ble.test.ts
@@ -334,7 +334,7 @@ const lines = (events: any[]): Array<Record<string, unknown>> =>
   events.filter((event) => event.type === "line").map((event) => event.line);
 
 test("the tree BlueZ actually publishes is the tree we parse", async () => {
-  // Recorded from a live adapter with the buddy bonded (see the fixture file),
+  // Recorded from a live adapter with the pippi bonded (see the fixture file),
   // because the alternative is finding out on someone's hardware that a property
   // was named the other way round. If this test ever fails, the transport is
   // blind on real radios and no other test here will say so.
@@ -393,7 +393,7 @@ test("a busy ATT channel is waited out, not reported as a failed link", async ()
 
 test("a transport that was closed can be started again", async () => {
   // The reclaim path closes the link and opens it again seconds later. A start()
-  // memoised over a dead socket turns that into a buddy that never comes back.
+  // memoised over a dead socket turns that into a pippi that never comes back.
   const { bus, transport } = harness();
   await transport.connect(ADDRESS);
   await transport.close();
@@ -422,10 +422,10 @@ test("connect resolves with the device identity and subscribes to notifications"
 
 test("no matching device is a failed connect, not a hanging one", async () => {
   const { transport } = harness([]);
-  await assert.rejects(() => transport.connect(ADDRESS), /no buddy device found|no BlueZ device/);
+  await assert.rejects(() => transport.connect(ADDRESS), /no pippi device found|no BlueZ device/);
 });
 
-test("a bus that died under us is redialed, not reported as a missing buddy", async () => {
+test("a bus that died under us is redialed, not reported as a missing pippi", async () => {
   const { bus, transport, events } = harness();
   await transport.connect(ADDRESS);
   bus.loseBus();
@@ -434,7 +434,7 @@ test("a bus that died under us is redialed, not reported as a missing buddy", as
     events.some((event) => event.type === "log" && /dbus connection lost/.test(event.message)),
     "the human needs to know the radio was not the problem",
   );
-  assert.equal(transport.state.connected, true, "the buddy never left the room; the socket did");
+  assert.equal(transport.state.connected, true, "the pippi never left the room; the socket did");
   assert.equal(bus.calls.filter((call) => call === "connect").length, 2, "and the next attempt goes to a fresh connection");
   assert.equal(bus.matches.length, 2, "a match rule belongs to a connection, so it has to go back up");
 });
@@ -479,7 +479,7 @@ test("writes land on the RX characteristic with a trailing newline", async () =>
 test("notifications are reassembled at the newline, not at the fragment", async () => {
   const { bus, transport, events } = harness();
   await transport.connect(ADDRESS);
-  const payload = JSON.stringify({ ack: "status", ok: true, data: { name: "Buddy" } });
+  const payload = JSON.stringify({ ack: "status", ok: true, data: { name: "Pippi" } });
   // The way a real ack arrives: one notification ends mid-object and the next
   // finishes it. A transport that parsed each fragment would see two errors.
   bus.notify(payload.slice(0, 20), 1);
@@ -559,8 +559,8 @@ test("a dropped link is re-taken, and the pet comes back on its own", async () =
 test("a rival's claim stops the reconnect, and says so", async () => {
   const { bus, transport, events, board: ours } = harness();
   await transport.connect(ADDRESS);
-  // A human asked for the buddy here a minute ago, and in the other window a moment
-  // ago: the buddy belongs there now, and a reconnect from here would steal it back
+  // A human asked for the pippi here a minute ago, and in the other window a moment
+  // ago: the pippi belongs there now, and a reconnect from here would steal it back
   // without anyone asking. Note the stamp is made here rather than by the connect
   // above -- the transport does not stamp, on purpose (see the reconnect test).
   ours.touch();
@@ -594,8 +594,8 @@ test("claiming disconnects whoever holds the link before reconnecting", async ()
   assert.equal(transport.state.connected, true);
 });
 
-test("a buddy that holds no link is not hung up on to claim it", async () => {
-  // The storm's other half: a session whose buddy is unreachable issues a claim on every
+test("a pippi that holds no link is not hung up on to claim it", async () => {
+  // The storm's other half: a session whose pippi is unreachable issues a claim on every
   // gated tool call, and every claim used to begin with a `Disconnect` for a device that
   // was connected to nobody. BlueZ says so for one property read.
   const { bus, transport } = harness([{ address: ADDRESS, name: "Pi-99FE", connected: false }]);
@@ -612,7 +612,7 @@ test("a buddy that holds no link is not hung up on to claim it", async () => {
   await transport.close();
 });
 
-test("scan returns only buddies, by service UUID", async () => {
+test("scan returns only pippis, by service UUID", async () => {
   const { transport } = harness([
     { address: ADDRESS, name: "Pi-99FE" },
     { address: "11:22:33:44:55:66", name: "Bose QC", serviceUuid: OTHER },
@@ -660,7 +660,7 @@ test("a reconnect does not re-date the claim, so a keystroke still outranks it",
   // something -- not when a radio gets around to it. A transport that stamped as it
   // dialed would find itself the newest claim on every retry, and two windows doing
   // that is exactly the nine-hand-overs-in-56-seconds livelock this replaced: both
-  // sides forever re-awarding themselves the buddy between looks. Pinned at the only
+  // sides forever re-awarding themselves the pippi between looks. Pinned at the only
   // place it can be, because every other assertion about a reconnect passes either way.
   const { bus, transport, board: ours } = harness();
   ours.touch(); // the human's Enter, some time ago
@@ -702,8 +702,8 @@ test("a link that negotiates its MTU after connect writes in bigger pieces", asy
   assert.equal(Buffer.concat(bus.writes).toString(), payload + "\n");
 });
 
-test("a buddy that will not answer is left alone, in one sentence", async () => {
-  // The retry ladder doubles to fifteen seconds, which is right for a buddy that
+test("a pippi that will not answer is left alone, in one sentence", async () => {
+  // The retry ladder doubles to fifteen seconds, which is right for a pippi that
   // is asleep and wrong for a host that is powered off: the loop would be asking
   // until the process exits. So there is a budget, and spending it is a decision
   // with a sentence attached, not a silence.
@@ -773,7 +773,7 @@ test("Enter dials again, because the human may just have fixed the bond", async 
 test("a BlueZ failure that might pass is not called a stale bond", async () => {
   // `org.bluez.Error.Rejected` in particular is left out of the classification:
   // GATT answers with it for reasons as transient as a descriptor not written yet,
-  // and stopping the dial loop over one would turn a hiccup into a buddy that has
+  // and stopping the dial loop over one would turn a hiccup into a pippi that has
   // to be re-attached by hand.
   const { bus, transport, events } = harness([{ address: ADDRESS, name: "Pi-99FE" }], { dialBudgetMs: 1_200 });
   bus.connectError = "org.bluez.Error.NotReady: Adapter is not ready";

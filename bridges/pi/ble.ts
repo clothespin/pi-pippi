@@ -1,7 +1,7 @@
 /**
  * BLE transport over BlueZ, in this process.
  *
- * The buddy speaks Nordic UART: a write characteristic the bridge pushes JSON
+ * The pippi speaks Nordic UART: a write characteristic the bridge pushes JSON
  * lines at, and a notify characteristic it answers on. BlueZ exposes both as
  * D-Bus objects, so this file is a client of the system bus -- `bluez.ts` is the
  * wire format, and there is no third language and no child process anywhere in
@@ -11,7 +11,7 @@
  * worker, and the worker bought three things that all had to be paid for again
  * on this side of the pipe: a second claim protocol, because the board in
  * claims.ts is TypeScript and a worker cannot read it; a second copy of every
- * number, because `PI_BUDDY_RECLAIM` means nothing to a process with no idea
+ * number, because `PI_PIPPI_RECLAIM` means nothing to a process with no idea
  * what a session is; and a process boundary that could die on its own terms,
  * which is a failure mode nobody outside this file can reason about. A crash in
  * here is an ordinary rejected promise.
@@ -20,7 +20,7 @@
  * ownership rather than radio:
  *
  *  - A connection belongs to the adapter, not to whoever opened it, and a
- *    connected peripheral stops advertising. Another window's buddy is not busy,
+ *    connected peripheral stops advertising. Another window's pippi is not busy,
  *    it is unreachable, so taking it back means disconnecting whoever holds it.
  *  - Whether this session may reconnect at all is a question about a directory
  *    of stamps, asked before the attempt and never after it.
@@ -240,7 +240,7 @@ export interface BleTransportOptions {
   scanTimeoutMs?: number;
   /** How long the dial loop may go without a link before it stops and says so. */
   dialBudgetMs?: number;
-  /** Every frame in both directions, appended here. $PI_BUDDY_WIRE_LOG by default. */
+  /** Every frame in both directions, appended here. $PI_PIPPI_WIRE_LOG by default. */
   wireLogPath?: string;
   /** Only advertise-matches by service UUID unless a name starts with this. */
   namePrefix?: string;
@@ -255,7 +255,7 @@ interface Peer {
 }
 
 /**
- * One buddy, reached over the system bus.
+ * One pippi, reached over the system bus.
  *
  * `connect()` resolves when a link and a notification subscription exist, and
  * stays resolved: the loop behind it keeps the link up until the board says
@@ -274,7 +274,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private readonly namePrefix: string;
   private readonly logger?: (level: "info" | "warn" | "error", message: string) => void;
   private framer = new LineFramer();
-  /** Every frame in both directions, when $PI_BUDDY_WIRE_LOG names a file. */
+  /** Every frame in both directions, when $PI_PIPPI_WIRE_LOG names a file. */
   private readonly tap: WireTap;
   private attPayload = MIN_ATT_PAYLOAD;
   private target?: string;
@@ -309,12 +309,12 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     super();
     this.bus = options.bus ?? new BluezBusAdapter();
     this.board = options.board ?? new ClaimBoard();
-    this.target = options.device ?? process.env.PI_BUDDY_DEVICE;
+    this.target = options.device ?? process.env.PI_PIPPI_DEVICE;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 25_000;
     this.scanTimeoutMs = options.scanTimeoutMs ?? 8_000;
     this.dialBudgetMs = options.dialBudgetMs ?? DIAL_BUDGET_MS;
     this.namePrefix = options.namePrefix ?? "";
-    this.tap = new WireTap(options.wireLogPath ?? process.env.PI_BUDDY_WIRE_LOG);
+    this.tap = new WireTap(options.wireLogPath ?? process.env.PI_PIPPI_WIRE_LOG);
     this.logger = options.log;
   }
 
@@ -365,7 +365,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     // A match rule belongs to a connection, and so does the ACL link: bluetoothd
     // gets restarted by packaging updates, and a transport that kept the memoized
     // handshake would spend the rest of the session asking a closed socket -- which
-    // it reports as a missing buddy, the most misleading wrong answer available here.
+    // it reports as a missing pippi, the most misleading wrong answer available here.
     this.unsubscribes.push(
       this.bus.disconnected(() => {
         if (this.closing) return;
@@ -406,12 +406,12 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
    * Point the link loop at a device, optionally taking the link from whoever holds it.
    *
    * Nothing here stamps the board, and that is load-bearing. The board is the whole of
-   * who owns the buddy -- a claim is derived from it, not from this method's opinion --
+   * who owns the pippi -- a claim is derived from it, not from this method's opinion --
    * so the only thing that may move a stamp is the decision that caused this call:
-   * `noteUserInput`, `/buddy connect`, an approval. This method is also how an
+   * `noteUserInput`, `/pippi connect`, an approval. This method is also how an
    * unattended reconnect arrives, and a loop that dated its own claim would find itself
    * newest every time it looked. Nine hand-overs in 56 seconds was not two windows
-   * disagreeing about the board; it was each of them re-awarding itself the buddy
+   * disagreeing about the board; it was each of them re-awarding itself the pippi
    * between looks, which is what a stamp moved by a retry instead of a human means.
    */
   private async begin(target: string | undefined, takeOver: boolean): Promise<void> {
@@ -420,7 +420,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     if (this.state.connected && (!target || this.state.address === target.toUpperCase())) return;
     const found = target ?? (await this.autotarget());
     if (!found) {
-      this.fail("no buddy device found; run /buddy scan");
+      this.fail("no pippi device found; run /pippi scan");
       return;
     }
     this.target = found;
@@ -428,7 +428,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     if (takeOver) await this.releaseLink(found);
     this.restartLink();
     // Return once the link is actually up: a caller that sees success and then
-    // reads `connected: false` would conclude the buddy is gone.
+    // reads `connected: false` would conclude the pippi is gone.
     await this.linkUp();
   }
 
@@ -471,7 +471,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       while (!this.closing) {
         await this.ensureBus();
         const outcome = await this.holdLink();
-        // "bus" is not a human letting go: the socket died under us, and the buddy
+        // "bus" is not a human letting go: the socket died under us, and the pippi
         // is almost certainly still advertising. Re-dial both.
         if (this.closing || (outcome === "stopped" && !this.busGone)) return;
         // We held the link, so losing it was ours to answer -- but the board
@@ -484,7 +484,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
             holder: this.board.leader(),
             target: this.target,
           });
-          this.log("info", "not reconnecting: another session touched the buddy more recently");
+          this.log("info", "not reconnecting: another session touched the pippi more recently");
           return;
         }
         if (this.outOfBudget()) return;
@@ -514,7 +514,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       if (this.closing) return "stopped";
       const peer = await this.findPeer(target);
       if (!peer) {
-        this.fail(`no BlueZ device for ${target}; run /buddy scan`);
+        this.fail(`no BlueZ device for ${target}; run /pippi scan`);
         await delay(this.nextDialDelay());
         return "dropped";
       }
@@ -575,7 +575,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   /**
    * Stop dialing, and tell the one person who can fix this what to type.
    *
-   * Every other failure comes back on its own -- a buddy asleep, out of range,
+   * Every other failure comes back on its own -- a pippi asleep, out of range,
    * behind a wedged adapter -- and that is what the retry ladder and the dial
    * budget are for. A stale bond does not. The panel discarded its key; we are
    * presenting an old one; pairing is attempted and refused identically forever,
@@ -596,10 +596,10 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   }
 
   /**
-   * How long before the next dial. A buddy that is asleep or gone fails the same way
+   * How long before the next dial. A pippi that is asleep or gone fails the same way
    * forever, and a fixed one-second retry is a permanent one-hertz conversation with
    * BlueZ that never thins out; doubling to a ceiling keeps the first tries responsive
-   * (a buddy that was reset is back within seconds) and makes the hundredth cheap.
+   * (a pippi that was reset is back within seconds) and makes the hundredth cheap.
    */
   private nextDialDelay(): number {
     this.dialFails++;
@@ -608,7 +608,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   }
 
   /**
-   * Give up, once, out loud. The remedy for a buddy that will not answer is not
+   * Give up, once, out loud. The remedy for a pippi that will not answer is not
    * more dials; it is a human, and the only thing a human can do here is press
    * Enter. So the loop says the bad sentence, leaves the failure in the state for
    * the status line to show, and stops -- and the next Enter finds the retry
@@ -623,9 +623,9 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     this.setState({
       connected: false,
       address: this.target,
-      error: `buddy not reachable after ${Math.round(spent / 1000)}s`,
+      error: `pippi not reachable after ${Math.round(spent / 1000)}s`,
     });
-    this.log("warn", `buddy did not answer in ${Math.round(spent / 1000)}s; press Enter here to try again`);
+    this.log("warn", `pippi did not answer in ${Math.round(spent / 1000)}s; press Enter here to try again`);
     return true;
   }
 
@@ -699,7 +699,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
       }
     };
     // A device already known to BlueZ is reported without a radio scan, which is
-    // how a buddy that is merely asleep is found; `Discovering` only tells us
+    // how a pippi that is merely asleep is found; `Discovering` only tells us
     // about advertisers, and this one is often paired and remembered.
     await collect().catch(() => undefined);
     const watcher = this.bus.signals((signal) => {
@@ -737,7 +737,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     if (results.length === 0 && !options.quiet) {
       this.log(
         "info",
-        "no NUS device found: wake the buddy (button press), check settings -> bluetooth, " +
+        "no NUS device found: wake the pippi (button press), check settings -> bluetooth, " +
           "and on Linux make sure BlueZ is up and this process may access it",
       );
     }
@@ -755,7 +755,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
    *
    * A connection belongs to the adapter, not to the process that opened it, and a
    * connected peripheral stops advertising -- so when another pi window holds the
-   * buddy it is not busy, it is unreachable, and retrying here can never win.
+   * pippi it is not busy, it is unreachable, and retrying here can never win.
    *
    * Best effort: when nobody holds the link the call simply fails, which is the
    * common case and not worth reporting. Only a human pressing Enter ends up here,
@@ -765,7 +765,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     if (!ADDRESS.test(target.toUpperCase())) return;
     const path = devicePath(target.toUpperCase());
     // Ask before hanging anybody up. Every claim used to put a `Disconnect` on the bus,
-    // and a session whose buddy is unreachable issues a claim on every gated tool call,
+    // and a session whose pippi is unreachable issues a claim on every gated tool call,
     // so BlueZ and the device saw a connect/disconnect storm of exactly the kind this
     // bridge exists to prevent. A device that reports no link has none to take over.
     const held = await this.property<boolean>(DEVICE_IFACE, "Connected", path).catch(() => undefined);
@@ -866,7 +866,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     this.unsubscribes = [];
     for (const waiter of [...this.waiters]) waiter.reject(new Error("transport closed"));
     // Deliberately no `board.retire()`. The stamp means "a human asked for the
-    // buddy in this session", which outlives a transport: this session may be
+    // pippi in this session", which outlives a transport: this session may be
     // reconnecting in a second, and a transport that deleted its own way back in
     // on shutdown would leave the bridge standing down over a pet nobody holds.
     if (this.peer) {
@@ -878,7 +878,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
     this.linkTask = undefined;
     // A transport that has been closed and is asked to start again has to actually
     // reconnect: the bridge closes the link on a reclaim and opens it again a moment
-    // later, and a memoised start() on a dead socket is how a buddy disappears for
+    // later, and a memoised start() on a dead socket is how a pippi disappears for
     // the rest of the session with "scan failed: dbus: not connected" in the log.
     this.started = undefined;
     this.setState({ connected: false });
@@ -901,7 +901,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
   private async peersWithUart(): Promise<Peer[]> {
     const objects = await this.objects();
     // Filter on the service UUID, not the advertised name: name prefixes change
-    // (the firmware advertises "Pi-XXXX") and a headset is not a buddy.
+    // (the firmware advertises "Pi-XXXX") and a headset is not a pippi.
     const held = new Set(
       Object.values(objects)
         .filter((ifaces) => String(ifaces[SERVICE_IFACE]?.UUID ?? "").toLowerCase() === NUS_SERVICE)
@@ -998,7 +998,7 @@ export class BluezTransport extends ListenerBase implements BridgeTransport {
  * publishes on a service; `Service` is what older ones did, and what still names
  * a characteristic's service today -- so a service is read by either name and a
  * characteristic only by `Service`, per tests/fixtures/bluez_gatt_tree.json.
- * Getting this wrong is not a crash: the buddy simply appears to have no Nordic
+ * Getting this wrong is not a crash: the pippi simply appears to have no Nordic
  * UART service, and every connect fails on a working radio.
  */
 const SERVICE_PARENT_KEYS = ["Device", "Service"];

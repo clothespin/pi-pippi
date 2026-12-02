@@ -1,5 +1,5 @@
 /**
- * The contract between the bridge and whatever is carrying the buddy.
+ * The contract between the bridge and whatever is carrying the pippi.
  *
  * Two implementations ship here: `BluezTransport` (ble.ts) talks to the pet over
  * BlueZ and the system bus, and `SimTransport` (simulate.ts) answers the
@@ -44,7 +44,7 @@ export type TransportEvent =
   | {
       /**
        * The transport looked at the shared claim board before reconnecting and
-       * found a stamp newer than ours: a human asked for the buddy in another
+       * found a stamp newer than ours: a human asked for the pippi in another
        * window, and waiting there is the policy now. There is no other way to
        * learn this -- the link under us is the adapter's, not ours, and never had
        * to drop.
@@ -59,7 +59,7 @@ export type TransportEvent =
        * panel threw away the long-term key this host is still presenting, so every
        * `Connect` fails authentication the moment pairing is attempted. The panel
        * is DisplayOnly -- it answers each attempt by printing a passkey nobody is
-       * waiting at -- so from the desk this looks like a buddy that disconnects
+       * waiting at -- so from the desk this looks like a pippi that disconnects
        * for ever. The transport stops dialing and says what to type; a human is
        * the only thing in the system that can delete a bond.
        */
@@ -77,7 +77,7 @@ export interface BridgeTransport {
    * Take the link over from whoever else holds it, then connect.
    *
    * A BlueZ connection belongs to the adapter, not to the process that opened it,
-   * so a buddy attached to another pi window is not merely busy: it is
+   * so a pippi attached to another pi window is not merely busy: it is
    * unadvertising and therefore undiscoverable, and no amount of retrying from
    * here will reach it. The holder has to be told to let go, and it will not do so
    * on its own, because the bridge only ever connects on human input.
@@ -111,7 +111,7 @@ export class WireTap {
   }
 
   static fromEnv(env: NodeJS.ProcessEnv = process.env): WireTap {
-    return new WireTap(env.PI_BUDDY_WIRE_LOG);
+    return new WireTap(env.PI_PIPPI_WIRE_LOG);
   }
 
   record(direction: "tx" | "rx", line: string): void {

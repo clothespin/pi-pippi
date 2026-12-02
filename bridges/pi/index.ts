@@ -1,53 +1,53 @@
 /**
- * pi <-> Buddy desk-pet bridge.
+ * pi <-> Pippi desk-pet bridge.
  *
  * Watches a pi session and pushes the agent-neutral JSON feed the firmware
  * speaks (REFERENCE.md) over BLE, and turns the device's A/B buttons into
  * approve/deny for risky tool calls.
  *
  * Layout:
- *   index.ts      this file — pi events + /buddy command
+ *   index.ts      this file — pi events + /pippi command
  *   bridge.ts     session model, snapshot rendering, prompt gate, folder push
  *   approvals.ts  which tool calls deserve an interrupt
  *   transport.ts  what a link has to be able to do, and the null one
  *   ble.ts        the real link: BlueZ over D-Bus
  *   bluez.ts      the D-Bus wire format, with no libraries under it
- *   simulate.ts   a buddy made of TypeScript, for tests and demos
+ *   simulate.ts   a pippi made of TypeScript, for tests and demos
  *   claims.ts     which pi window may hold the pet
  *   state.ts      persisted device + daily token counter
  *   usage.ts      the pet's provider-quota row, asked over pi's event bus
  *
  * Run:
  *   pi -e ./bridges/pi             # or list the dir in settings.json "extensions"
- *   /buddy scan
- *   /buddy connect AA:BB:CC:DD:EE:FF
+ *   /pippi scan
+ *   /pippi connect AA:BB:CC:DD:EE:FF
  *
  * Env:
- *   PI_BUDDY_DISABLE=1                 load but stay off
- *   PI_BUDDY_TRANSPORT=ble|simulate|null
- *   PI_BUDDY_APPROVALS=off|dangerous|all
- *   PI_BUDDY_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
- *   PI_BUDDY_ON_TIMEOUT=block|allow    default block
- *   PI_BUDDY_RECLAIM=<sec>             how long to chase a buddy that dropped by
+ *   PI_PIPPI_DISABLE=1                 load but stay off
+ *   PI_PIPPI_TRANSPORT=ble|simulate|null
+ *   PI_PIPPI_APPROVALS=off|dangerous|all
+ *   PI_PIPPI_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
+ *   PI_PIPPI_ON_TIMEOUT=block|allow    default block
+ *   PI_PIPPI_RECLAIM=<sec>             how long to chase a pippi that dropped by
  *                                      itself (reset, flash, battery swap) before
  *                                      giving up and waiting for Enter. Default
  *                                      120; 0 never chases. One chase per press of
  *                                      Enter, so two windows cannot fight -- see
  *                                      the reclaim note in README.md.
- *   PI_BUDDY_OWNER=<name>              default: git user.name, else $USER
- *   PI_BUDDY_PROVIDER=<id>             default: the session's model provider;
+ *   PI_PIPPI_OWNER=<name>              default: git user.name, else $USER
+ *   PI_PIPPI_PROVIDER=<id>             default: the session's model provider;
  *                                      the badge on the right of the pet. Set it
  *                                      when the provider pi is told about is a
  *                                      proxy -- llama-swap serving Qwen should
  *                                      wear Qwen's mark, and only the person who
  *                                      configured the box can say so.
- *   PI_BUDDY_TAG=<label>               default: the working directory's name;
+ *   PI_PIPPI_TAG=<label>               default: the working directory's name;
  *                                      shown on the device beside an approval
- *   PI_BUDDY_DEVICE=<address>          override the saved device
- *   PI_BUDDY_TURN_EVENTS=1             send {"evt":"turn"} (firmware ignores today)
- *   PI_BUDDY_WIRE_LOG=<path>           append every tx/rx line for debugging
- *   PI_BUDDY_CLAIM_DIR=<dir>           default /tmp/pi-buddy-claims
- *   PI_BUDDY_STATE_DIR=<dir>           default $XDG_CACHE_HOME/pi-buddy
+ *   PI_PIPPI_DEVICE=<address>          override the saved device
+ *   PI_PIPPI_TURN_EVENTS=1             send {"evt":"turn"} (firmware ignores today)
+ *   PI_PIPPI_WIRE_LOG=<path>           append every tx/rx line for debugging
+ *   PI_PIPPI_CLAIM_DIR=<dir>           default /tmp/pi-pippi-claims
+ *   PI_PIPPI_STATE_DIR=<dir>           default $XDG_CACHE_HOME/pi-pippi
  */
 
 import * as fs from "node:fs";
@@ -57,7 +57,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { classifyToolCall, parsePolicy, previewInput } from "./approvals.ts";
 import { BluezTransport } from "./ble.ts";
-import { askWithDeadline, BuddyBridge, type ApprovalOutcome } from "./bridge.ts";
+import { askWithDeadline, PippiBridge, type ApprovalOutcome } from "./bridge.ts";
 import { ClaimBoard } from "./claims.ts";
 import { MAX_PROMPT_TAG_BYTES, sanitizeTag, truncateBytes } from "./protocol.ts";
 import { FileStateStore, guessOwner, guessSessionTag } from "./state.ts";
@@ -70,7 +70,7 @@ import { UsageService, usageReportSpec } from "./usage.ts";
 let warnedSpec: string | undefined;
 let warnedBad: string | undefined;
 
-const STATUS_KEY = "buddy";
+const STATUS_KEY = "pippi";
 
 interface ContentBlockLike {
   type: string;
@@ -98,7 +98,7 @@ function envInt(value: string | undefined, fallback: number): number {
  * stops a session from competing with itself.
  */
 function makeTransport(board: ClaimBoard): BridgeTransport {
-  const mode = (process.env.PI_BUDDY_TRANSPORT ?? "ble").trim().toLowerCase();
+  const mode = (process.env.PI_PIPPI_TRANSPORT ?? "ble").trim().toLowerCase();
   if (mode === "null" || mode === "none" || mode === "off") return new NullTransport();
   if (mode === "simulate" || mode === "sim") return new SimTransport();
   return new BluezTransport({ board });
@@ -124,15 +124,15 @@ export default function activate(pi: ExtensionAPI): void {
   let lastCtx: ExtensionContext | undefined;
   let lastError = "";
 
-  // The one place a message reaches the human: recorded for /buddy's status, and
+  // The one place a message reaches the human: recorded for /pippi's status, and
   // raised in the window when it matters. Everything below logs through this, and
   // nothing outside `activate` may, since both halves need the closing state.
   const bridgeLog = (level: string, message: string): void => {
     if (level === "error") lastError = message;
-    if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`buddy: ${message}`, "warning");
+    if (lastCtx?.hasUI && level === "error") lastCtx.ui.notify(`pippi: ${message}`, "warning");
   };
 
-  const bridge = new BuddyBridge(makeTransport(claimBoard), store, {
+  const bridge = new PippiBridge(makeTransport(claimBoard), store, {
     onLog: bridgeLog,
     onStatus: () => renderStatus(lastCtx),
     // The pet's "ctx" gauge: how full this session's context window is. pi
@@ -153,14 +153,14 @@ export default function activate(pi: ExtensionAPI): void {
    * not drawn.
    *
    * Created with the extension; it does no work until a session starts it, asks
-   * nothing while no buddy is connected, and stops asking when the provider says it
+   * nothing while no pippi is connected, and stops asking when the provider says it
    * has nothing for the model in use.
    */
   const usage = new UsageService(pi.events, {    // Five minutes. Every poll is a refresh — a cache-only read is documented to
     // miss for every provider today — so this cadence is the rate at which we ask a
     // provider about someone's account, and it is set to match the freshness the
     // usage extension itself keeps on screen. Quota windows are measured in hours.
-    intervalMs: envInt(process.env.PI_BUDDY_USAGE_INTERVAL, 300) * 1000,
+    intervalMs: envInt(process.env.PI_PIPPI_USAGE_INTERVAL, 300) * 1000,
     context: () => lastCtx,
     // A request against the user's quota, on a timer, for a pet that is switched off
     // or unpaired is traffic for nobody.
@@ -169,7 +169,7 @@ export default function activate(pi: ExtensionAPI): void {
     // means the device's own default (5%), so the ordinary configuration sends
     // nothing; 0 means never blink.
     usageLow: () => {
-      const raw = process.env.PI_BUDDY_USAGE_LOW;
+      const raw = process.env.PI_PIPPI_USAGE_LOW;
       if (raw === undefined || raw.trim() === "") return undefined;
       const value = Number(raw);
       return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : undefined;
@@ -182,15 +182,15 @@ export default function activate(pi: ExtensionAPI): void {
     // real use to produce. It answers its own question, so it exercises the layout
     // and the clamps and nothing of the query itself -- see `usageReportSpec`.
     report: () => {
-      const raw = process.env.PI_BUDDY_USAGE_SPEC?.trim();
+      const raw = process.env.PI_PIPPI_USAGE_SPEC?.trim();
       if (!raw) return undefined;
       const report = usageReportSpec(raw);
       if (report && warnedSpec !== raw) {
         warnedSpec = raw;
-        bridgeLog("info", `usage rows are not from a provider: PI_BUDDY_USAGE_SPEC=${raw}`);
+        bridgeLog("info", `usage rows are not from a provider: PI_PIPPI_USAGE_SPEC=${raw}`);
       } else if (!report && warnedBad !== raw) {
         warnedBad = raw;
-        bridgeLog("error", `PI_BUDDY_USAGE_SPEC="${raw}" does not parse; the usage row stays off`);
+        bridgeLog("error", `PI_PIPPI_USAGE_SPEC="${raw}" does not parse; the usage row stays off`);
         return undefined;
       }
       return report;
@@ -198,17 +198,17 @@ export default function activate(pi: ExtensionAPI): void {
     log: (message) => bridgeLog("info", message),
   });
 
-  const disabled = envFlag(process.env.PI_BUDDY_DISABLE);
-  const onTimeoutAllow = (process.env.PI_BUDDY_ON_TIMEOUT ?? "block").trim().toLowerCase() === "allow";
+  const disabled = envFlag(process.env.PI_PIPPI_DISABLE);
+  const onTimeoutAllow = (process.env.PI_PIPPI_ON_TIMEOUT ?? "block").trim().toLowerCase() === "allow";
   // The provider pi reports is a fact about the endpoint; this is a fact about what
-  // is on the other end of it. Whitespace-only counts as unset: `PI_BUDDY_PROVIDER=`
+  // is on the other end of it. Whitespace-only counts as unset: `PI_PIPPI_PROVIDER=`
   // in a shell profile is somebody meaning "no override", not "draw an empty badge".
-  const providerOverride = process.env.PI_BUDDY_PROVIDER?.trim() || undefined;
+  const providerOverride = process.env.PI_PIPPI_PROVIDER?.trim() || undefined;
 
   // ------------------------------------------------------------------ startup
 
-  // A buddy follows the human. Typed input in this window claims the device from
-  // whichever other pi session holds it; see BuddyBridge.noteUserInput.
+  // A pippi follows the human. Typed input in this window claims the device from
+  // whichever other pi session holds it; see PippiBridge.noteUserInput.
   pi.on("input", async (event) => {
     // "rpc" and "extension" sources are not a human at a keyboard: another
     // process scripting pi, or our own sendUserMessage, must not be able to move
@@ -232,11 +232,11 @@ export default function activate(pi: ExtensionAPI): void {
       await bridge.start({
         claimBoard,
         owner: guessOwner(),
-        device: process.env.PI_BUDDY_DEVICE,
-        approvals: parsePolicy(process.env.PI_BUDDY_APPROVALS),
-        approvalTimeoutMs: envInt(process.env.PI_BUDDY_APPROVAL_TIMEOUT, 60) * 1000,
-        reclaimMs: envInt(process.env.PI_BUDDY_RECLAIM, 120) * 1000,
-        turnEvents: envFlag(process.env.PI_BUDDY_TURN_EVENTS),
+        device: process.env.PI_PIPPI_DEVICE,
+        approvals: parsePolicy(process.env.PI_PIPPI_APPROVALS),
+        approvalTimeoutMs: envInt(process.env.PI_PIPPI_APPROVAL_TIMEOUT, 60) * 1000,
+        reclaimMs: envInt(process.env.PI_PIPPI_RECLAIM, 120) * 1000,
+        turnEvents: envFlag(process.env.PI_PIPPI_TURN_EVENTS),
         tag: guessSessionTag(),
       });
     } catch (error) {
@@ -311,7 +311,7 @@ export default function activate(pi: ExtensionAPI): void {
   // Throughput: pi reports token counts but no clock, so the bridge times the
   // stream itself. message_start is the earliest mark available for a response
   // and the first content event is the first token; message_end supplies the
-  // token counts to divide by. See BuddyBridge.noteResponseSpeed.
+  // token counts to divide by. See PippiBridge.noteResponseSpeed.
   pi.on("message_start", async (event) => {
     if (disabled) return;
     if ((event.message as { role?: string } | undefined)?.role === "assistant") bridge.noteResponseStart();
@@ -324,7 +324,7 @@ export default function activate(pi: ExtensionAPI): void {
   });
 
   pi.on("message_end", async (event) => {
-    // PI_BUDDY_DISABLE means "stay out of the filesystem": without this guard a
+    // PI_PIPPI_DISABLE means "stay out of the filesystem": without this guard a
     // disabled bridge still rewrites state.json on every assistant message.
     if (disabled) return;
     const message = event.message as unknown as
@@ -353,7 +353,7 @@ export default function activate(pi: ExtensionAPI): void {
     lastCtx = ctx;
     // Deliberately not gated on `bridge.connected`: an unattached session is the
     // interesting case, not the skip case. Whether the question can be asked at
-    // all is decided by requestApproval, which takes the buddy over from whichever
+    // all is decided by requestApproval, which takes the pippi over from whichever
     // session holds it and falls back to this terminal. Skipping here because the
     // pet happens to be showing another window would make "unattached" mean "no
     // approvals" -- which is how a background session used to run `rm -rf` free.
@@ -373,7 +373,7 @@ export default function activate(pi: ExtensionAPI): void {
           // signal and the dialog closes without counting as anything.
           const answer = await ctx.ui.confirm(
             `Allow ${decision.tool}?`,
-            `${preview}\n\nWhy: ${decision.risk ?? "policy"}\n\nThe buddy device shows the same prompt: A approves, B denies.`,
+            `${preview}\n\nWhy: ${decision.risk ?? "policy"}\n\nThe pippi device shows the same prompt: A approves, B denies.`,
             { signal },
           );
           return answer === true;
@@ -396,24 +396,24 @@ export default function activate(pi: ExtensionAPI): void {
 
     if (outcome === "once") return undefined;
     if (outcome === "deny") {
-      return { block: true, reason: `Denied on the buddy device (risk: ${decision.risk ?? decision.tool}).` };
+      return { block: true, reason: `Denied on the pippi device (risk: ${decision.risk ?? decision.tool}).` };
     }
     if (outcome === "timeout") {
       if (onTimeoutAllow) return undefined;
       return {
         block: true,
-        reason: `No approval within ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s (risk: ${decision.risk ?? "policy"}). Re-run the request, or use /buddy approvals off.`,
+        reason: `No approval within ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s (risk: ${decision.risk ?? "policy"}). Re-run the request, or use /pippi approvals off.`,
       };
     }
     // "unavailable" means the human was never asked: this session does not hold
-    // the buddy (another window claimed it, or the pet is asleep) and no device
+    // the pippi (another window claimed it, or the pet is asleep) and no device
     // answer arrived. Allowing the call would make "the pet is showing a different
     // session" indistinguishable from "approvals are off", so fall back to the
     // terminal, which is the one approval surface still ours.
     if (localPrompt) {
       // Bounded by the same clock the pet was given: an unanswered dialog in a
       // terminal is a tool call parked forever, and "forever" is the one thing an
-      // approval is not allowed to be now that the buddy side keeps time.
+      // approval is not allowed to be now that the pippi side keeps time.
       const answered = await askWithDeadline(
         localPrompt,
         bridge.config.approvalTimeoutMs,
@@ -426,13 +426,13 @@ export default function activate(pi: ExtensionAPI): void {
       // null: dismissed without a decision. Neither surface may invent one, and a
       // headless-ish dismissal must not deadlock pi either.
     }
-    notify(ctx, "No buddy on this session and no answer in the terminal; letting pi continue.", "warning");
+    notify(ctx, "No pippi on this session and no answer in the terminal; letting pi continue.", "warning");
     return undefined;
   });
 
-  // ------------------------------------------------------------ /buddy command
+  // ------------------------------------------------------------ /pippi command
 
-  pi.registerCommand("buddy", {
+  pi.registerCommand("pippi", {
     description: "Desk-pet bridge: status, connect, approvals, character push",
     getArgumentCompletions: (prefix: string) => {
       const options = [
@@ -456,9 +456,9 @@ export default function activate(pi: ExtensionAPI): void {
     handler: async (args: string, ctx: ExtensionContext) => {
       lastCtx = ctx;
       const [sub = "status", ...rest] = args.trim().split(/\s+/);
-      // Typing a /buddy command is the human choosing this window, and extension
+      // Typing a /pippi command is the human choosing this window, and extension
       // commands never reach the `input` event, so the claim has to happen here --
-      // except for the commands whose whole point is letting go of the buddy.
+      // except for the commands whose whole point is letting go of the pippi.
       if (sub !== "off" && sub !== "forget") bridge.noteUserInput();
       switch (sub) {
         case "status": {
@@ -480,7 +480,7 @@ export default function activate(pi: ExtensionAPI): void {
           bridge.forgetDevice();
           if (bridge.connected) await bridge.sendCommand("unpair");
           store.save({ device: undefined, deviceName: undefined });
-          notify(ctx, "Forgot buddy; it will not auto-connect.", "info");
+          notify(ctx, "Forgot pippi; it will not auto-connect.", "info");
           renderStatus(ctx);
           break;
         }
@@ -488,13 +488,13 @@ export default function activate(pi: ExtensionAPI): void {
         case "off": {
           bridge.setEnabled(sub === "on");
           renderStatus(ctx);
-          notify(ctx, `Buddy bridge ${sub}.`, "info");
+          notify(ctx, `Pippi bridge ${sub}.`, "info");
           break;
         }
         case "approvals": {
           const policy = parsePolicy(rest.join(" "));
           if (!policy) {
-            notify(ctx, `Approvals: ${bridge.config.approvals}. Set with /buddy approvals off|dangerous|all`, "info");
+            notify(ctx, `Approvals: ${bridge.config.approvals}. Set with /pippi approvals off|dangerous|all`, "info");
             break;
           }
           bridge.config.approvals = policy;
@@ -513,8 +513,8 @@ export default function activate(pi: ExtensionAPI): void {
             notify(
               ctx,
               current
-                ? `This session is "${current}" on the pet. Set with /buddy tag <name> (max ${MAX_PROMPT_TAG_BYTES} characters, ASCII).`
-                : `This session sends no tag. Set with /buddy tag <name> (max ${MAX_PROMPT_TAG_BYTES} characters, ASCII).`,
+                ? `This session is "${current}" on the pet. Set with /pippi tag <name> (max ${MAX_PROMPT_TAG_BYTES} characters, ASCII).`
+                : `This session sends no tag. Set with /pippi tag <name> (max ${MAX_PROMPT_TAG_BYTES} characters, ASCII).`,
               "info",
             );
             break;
@@ -538,7 +538,7 @@ export default function activate(pi: ExtensionAPI): void {
         case "name": {
           const name = rest.join(" ").trim();
           if (!name) {
-            notify(ctx, "Usage: /buddy name <pet name>", "info");
+            notify(ctx, "Usage: /pippi name <pet name>", "info");
             break;
           }
           const ack = await bridge.sendCommand("name", { name: truncateBytes(name, 24) });
@@ -548,7 +548,7 @@ export default function activate(pi: ExtensionAPI): void {
         case "owner": {
           const name = rest.join(" ").trim() || guessOwner();
           if (!name) {
-            notify(ctx, "Usage: /buddy owner <name>", "info");
+            notify(ctx, "Usage: /pippi owner <name>", "info");
             break;
           }
           bridge.config.owner = name;
@@ -561,8 +561,8 @@ export default function activate(pi: ExtensionAPI): void {
           notify(
             ctx,
             status
-              ? `Buddy replied: ${JSON.stringify(status).slice(0, 200)}`
-              : "No status reply from buddy.",
+              ? `Pippi replied: ${JSON.stringify(status).slice(0, 200)}`
+              : "No status reply from pippi.",
             status ? "info" : "warning",
           );
           break;
@@ -575,17 +575,17 @@ export default function activate(pi: ExtensionAPI): void {
           notify(
             ctx,
             [
-              "/buddy status              connection, battery, policy, tokens",
-              "/buddy scan                scan for NUS devices",
-              "/buddy connect [address]   connect (no arg = scan and pick)",
-              "/buddy forget              unpair and forget the device",
-              "/buddy on|off              enable/disable the bridge",
-              "/buddy approvals <policy>  off | dangerous | all",
-              "/buddy tag [name]          what this window is called on the pet",
-              "/buddy name <name>         rename the pet",
-              "/buddy owner [name]        set the owner name",
-              "/buddy push <folder>       stream a character pack",
-              "/buddy ping                poll the device",
+              "/pippi status              connection, battery, policy, tokens",
+              "/pippi scan                scan for NUS devices",
+              "/pippi connect [address]   connect (no arg = scan and pick)",
+              "/pippi forget              unpair and forget the device",
+              "/pippi on|off              enable/disable the bridge",
+              "/pippi approvals <policy>  off | dangerous | all",
+              "/pippi tag [name]          what this window is called on the pet",
+              "/pippi name <name>         rename the pet",
+              "/pippi owner [name]        set the owner name",
+              "/pippi push <folder>       stream a character pack",
+              "/pippi ping                poll the device",
             ].join("\n"),
             "info",
           );
@@ -614,25 +614,25 @@ export default function activate(pi: ExtensionAPI): void {
 
   function renderStatus(ctx?: ExtensionContext): void {
     if (!ctx || !ctx.hasUI) return;
-    if (disabled) return setStatus(ctx, "buddy off (PI_BUDDY_DISABLE)");
-    if (!bridge.isEnabled) return setStatus(ctx, "buddy off");
+    if (disabled) return setStatus(ctx, "pippi off (PI_PIPPI_DISABLE)");
+    if (!bridge.isEnabled) return setStatus(ctx, "pippi off");
     const state = bridge.state;
     if (!state.connected) {
       // Two different silences: never attached here (Enter will attach) versus
-      // attached and lost it (the buddy is asleep, or another window has it).
-      if (!bridge.hasAttachedOnce) return setStatus(ctx, "○ buddy: standby (Enter to attach)");
+      // attached and lost it (the pippi is asleep, or another window has it).
+      if (!bridge.hasAttachedOnce) return setStatus(ctx, "○ pippi: standby (Enter to attach)");
       // A third while it is being chased: no action for the human, and saying so
       // is what keeps them from pressing Enter and interrupting the retry.
-      if (bridge.reclaiming) return setStatus(ctx, "○ buddy: reconnecting…");
+      if (bridge.reclaiming) return setStatus(ctx, "○ pippi: reconnecting…");
       // A fourth, and this one is not going to fix itself: the chase stopped because
       // taking it back again would be a fight, and the human's Enter is the only
       // thing that ends it. Without this line the pet just looks dead.
-      if (bridge.fought) return setStatus(ctx, "○ buddy: another window has it (Enter to take it back)");
-      return setStatus(ctx, `○ buddy: disconnected${state.error ? ` — ${state.error}` : ""}`);
+      if (bridge.fought) return setStatus(ctx, "○ pippi: another window has it (Enter to take it back)");
+      return setStatus(ctx, `○ pippi: disconnected${state.error ? ` — ${state.error}` : ""}`);
     }
     const status = bridge.status;
     const snapshot = bridge.buildSnapshot();
-    const parts = [`● ${state.name ?? bridge.config.device ?? "buddy"}`];
+    const parts = [`● ${state.name ?? bridge.config.device ?? "pippi"}`];
     if (status?.bat?.pct !== undefined) parts.push(`${status.bat.pct}%`);
     if (status?.sec === false) parts.push("insecure");
     parts.push(snapshot.running ? "busy" : snapshot.waiting ? "waiting" : "idle");
@@ -645,13 +645,13 @@ export default function activate(pi: ExtensionAPI): void {
     const snapshot = bridge.buildSnapshot();
     const state = bridge.state;
     const lines = [
-      `Buddy bridge: ${bridge.isEnabled ? "enabled" : "disabled"} (transport: ${bridge.kind})`,
+      `Pippi bridge: ${bridge.isEnabled ? "enabled" : "disabled"} (transport: ${bridge.kind})`,
       `Link: ${
         state.connected
           ? `connected — ${state.name ?? "unnamed"} ${state.address ?? ""}${state.mtu ? ` mtu ${state.mtu}` : ""}`.trim()
           : `disconnected${state.error ? ` — ${state.error}` : ""}`
       }`,
-      `Encryption: ${status?.sec === undefined ? "unknown (poll /buddy ping)" : status.sec ? "LE Secure Connections" : "none"}`,
+      `Encryption: ${status?.sec === undefined ? "unknown (poll /pippi ping)" : status.sec ? "LE Secure Connections" : "none"}`,
       `Battery: ${
         status?.bat?.pct !== undefined
           ? `${status.bat.pct}% (${status.bat.mV ?? "?"}mV${status.bat.mA !== undefined ? `, ${status.bat.mA}mA` : ""}${status.bat.usb ? ", USB" : ""})`
@@ -662,7 +662,7 @@ export default function activate(pi: ExtensionAPI): void {
       `Approvals: ${bridge.config.approvals}, timeout ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s → ${onTimeoutAllow ? "allow" : "block"}`,
       // The string the pet draws beside a pending approval, so "which window is
       // asking?" can be answered from the window rather than from the desk.
-      `Session tag: ${bridge.config.tag ?? "none (/buddy tag <name>)"}`,
+      `Session tag: ${bridge.config.tag ?? "none (/pippi tag <name>)"}`,
       `Tokens: ${snapshot.tokens} this session, ${snapshot.tokens_today} today`,
       // Same number the pet's "ctx" gauge draws, so a terminal can confirm the
       // gauge is being fed. "unknown" matches the device's n/a: pi has no
@@ -677,13 +677,13 @@ export default function activate(pi: ExtensionAPI): void {
   }
 
   async function scan(ctx: ExtensionContext): Promise<void> {
-    setStatus(ctx, "buddy: scanning…");
+    setStatus(ctx, "pippi: scanning…");
     const results = await bridge.scan(8000);
     setStatus(ctx, undefined);
     if (results.length === 0) {
       notify(
         ctx,
-        "No buddy devices found. Wake the device with a button press and check settings → bluetooth.",
+        "No pippi devices found. Wake the device with a button press and check settings → bluetooth.",
         "warning",
       );
       return;
@@ -694,30 +694,30 @@ export default function activate(pi: ExtensionAPI): void {
   async function connect(target: string, ctx: ExtensionContext): Promise<void> {
     let chosen = target.trim();
     if (!chosen) {
-      setStatus(ctx, "buddy: scanning…");
+      setStatus(ctx, "pippi: scanning…");
       const results = await bridge.scan(8000);
       setStatus(ctx, undefined);
       if (results.length === 0) {
-        notify(ctx, "No buddy devices found.", "warning");
+        notify(ctx, "No pippi devices found.", "warning");
         return;
       }
       if (!ctx.hasUI) {
         notify(
           ctx,
-          `Found: ${results.map((r) => `${r.name || "unnamed"} ${r.address}`).join(", ")}. Use /buddy connect <address>.`,
+          `Found: ${results.map((r) => `${r.name || "unnamed"} ${r.address}`).join(", ")}. Use /pippi connect <address>.`,
           "info",
         );
         return;
       }
       const pick = await ctx.ui.select(
-        "Connect to which buddy?",
+        "Connect to which pippi?",
         results.map((r) => `${r.name || "unnamed"}  ${r.address}`),
       );
       if (!pick) return;
       chosen = pick.trim().split(/\s+/).pop() ?? "";
     }
     if (!chosen) return;
-    setStatus(ctx, `buddy: connecting to ${chosen}…`);
+    setStatus(ctx, `pippi: connecting to ${chosen}…`);
     await bridge.connectTo(chosen);
     // The link comes up asynchronously; give it a few seconds.
     for (let attempt = 0; attempt < 20 && !bridge.connected; attempt++) await sleep(500);
@@ -736,11 +736,11 @@ export default function activate(pi: ExtensionAPI): void {
 
   async function pushCharacter(dir: string, ctx: ExtensionContext): Promise<void> {
     if (!dir) {
-      notify(ctx, "Usage: /buddy push <folder>  (flat folder: manifest.json + GIFs)", "info");
+      notify(ctx, "Usage: /pippi push <folder>  (flat folder: manifest.json + GIFs)", "info");
       return;
     }
     if (!bridge.connected) {
-      notify(ctx, "Not connected to a buddy.", "warning");
+      notify(ctx, "Not connected to a pippi.", "warning");
       return;
     }
     const root = path.resolve(ctx.cwd ?? process.cwd(), dir);
@@ -763,12 +763,12 @@ export default function activate(pi: ExtensionAPI): void {
         const bucket = Math.floor((sent / Math.max(1, total)) * 20);
         if (bucket !== lastBucket) {
           lastBucket = bucket;
-          setStatus(ctx, `buddy: push ${bucket * 5}%`);
+          setStatus(ctx, `pippi: push ${bucket * 5}%`);
         }
       },
     });
     setStatus(ctx, undefined);
-    notify(ctx, result.ok ? `Pushed “${packName}” to the buddy.` : `Push failed: ${result.error}`, result.ok ? "info" : "error");
+    notify(ctx, result.ok ? `Pushed “${packName}” to the pippi.` : `Push failed: ${result.error}`, result.ok ? "info" : "error");
   }
 }
 

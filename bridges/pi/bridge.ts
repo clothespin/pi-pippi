@@ -1,5 +1,5 @@
 /**
- * BuddyBridge: the pi-side brain of the integration.
+ * PippiBridge: the pi-side brain of the integration.
  *
  * It owns nothing about Bluetooth (see transport.ts) and nothing about pi's
  * event names (see index.ts). In between it keeps a session model, renders it
@@ -83,8 +83,8 @@ export interface BridgeConfig {
   device?: string;
   /**
    * Advertised name of that device, kept alongside the address because a scan
-   * is how the bridge checks whether the buddy is free to be taken back, and a
-   * buddy saved by name (PI_BUDDY_DEVICE) has no address to compare.
+   * is how the bridge checks whether the pippi is free to be taken back, and a
+   * pippi saved by name (PI_PIPPI_DEVICE) has no address to compare.
    */
   deviceName?: string;
   approvals: ApprovalPolicy;
@@ -97,7 +97,7 @@ export interface BridgeConfig {
   /** Minimum gap between two snapshots triggered by state changes. */
   minSnapshotGapMs: number;
   /**
-   * How long a blocked tool call waits for this session to take the buddy over
+   * How long a blocked tool call waits for this session to take the pippi over
    * from another pi process before asking in the terminal instead.
    *
    * Timed against what a claim costs, not against patience: release_link, a
@@ -124,7 +124,7 @@ export interface BridgeConfig {
    */
   claimPreDelayMs: number;
   /**
-   * How long to keep taking the buddy back after it fell off a live link with
+   * How long to keep taking the pippi back after it fell off a live link with
    * nobody asking for it -- a reset, a flash, a battery swap, a walk out of
    * range. 0 means never: let go of the radio and wait for Enter.
    */
@@ -133,12 +133,12 @@ export interface BridgeConfig {
    * Pause before the first auto-reclaim.
    *
    * Two seconds, where it used to be twelve. The twelve was a guess at somebody else's
-   * claim: another window's takeover takes 4-6s to land, during which the buddy is
+   * claim: another window's takeover takes 4-6s to land, during which the pippi is
    * attached to nobody and advertising to everyone, and a scan into that gap read as
    * "free" and used to start a fight over it. The delay is not guarding that any more,
    * because the delay was never the thing that could: the board is re-read before every
    * attempt, and a session that is not the leader does not reach for the radio. What is
-   * left is the buddy itself -- seconds after a reset it is still in its bootloader, and
+   * left is the pippi itself -- seconds after a reset it is still in its bootloader, and
    * a scan then proves nothing except that we can scan -- so the first pause is one
    * short nap and the ladder below does the waiting.
    */
@@ -167,7 +167,7 @@ export interface BridgeConfig {
    *
    * The alternative -- calling the question off the moment the link wobbles -- throws away
    * the answer the human is about to press, because the panel keeps showing a dialog it
-   * was never told to clear. See `holdPromptThroughDrop`. Short enough that a buddy which
+   * was never told to clear. See `holdPromptThroughDrop`. Short enough that a pippi which
    * is genuinely gone still ends up asking in the terminal.
    */
   promptLinkGraceMs: number;
@@ -206,24 +206,24 @@ export interface ApprovalRequest {
 }
 
 /**
- * How long to stop trying to take the buddy over after a failed attempt, for
+ * How long to stop trying to take the pippi over after a failed attempt, for
  * approval-driven claims only. A background session cannot reach the pet when it
  * is asleep, and paying `claimBudgetMs` on every gated tool call -- while yanking
  * the link from the window the human is in each time -- is worse than asking in
- * the terminal. Enter and `/buddy connect` are human decisions and ignore this.
+ * the terminal. Enter and `/pippi connect` are human decisions and ignore this.
  */
 const CLAIM_COOLDOWN_MS = 15_000;
 
 // Auto-reclaim cadence, after the grace in DEFAULT_CONFIG. The gap doubles so a
-// buddy that is switched off costs one short scan every twenty seconds rather
+// pippi that is switched off costs one short scan every twenty seconds rather
 // than a hammering on the adapter -- a wedged `org.bluez.Error.InProgress` is
 // what an unbounded retry loop left behind last time this was tried.
 const RECLAIM_MAX_DELAY_MS = 20_000;
-/** How long to listen for advertisements before deciding the buddy is not there. */
+/** How long to listen for advertisements before deciding the pippi is not there. */
 const RECLAIM_SCAN_MS = 2_500;
 
 /** `approvalTimeoutMs: 0` means the prompt waits forever, so the mask cannot expire
- * with it: a crashed question would take the buddy out of circulation. */
+ * with it: a crashed question would take the pippi out of circulation. */
 const MASK_TTL_NO_TIMEOUT_MS = 300_000;
 
 /** How often a claim waiting on somebody else's question asks whether it is over. */
@@ -231,7 +231,7 @@ const MASK_POLL_MS = 250;
 
 /**
  * How long a question must have been on the panel before a dropped link counts as something
- * to wait out rather than as a buddy that is gone.
+ * to wait out rather than as a pippi that is gone.
  *
  * The bridge cannot ask the radio whether a snapshot landed: a link that is dead but which
  * BlueZ has not noticed yet looks identical, from here, to one that died a second after the
@@ -307,7 +307,7 @@ function newPromptId(): string {
   return `pi${Date.now().toString(36)}${promptCounter.toString(36)}`;
 }
 
-export class BuddyBridge {
+export class PippiBridge {
   readonly config: BridgeConfig;
   private readonly transport: BridgeTransport;
   private readonly store: StateStore;
@@ -359,7 +359,7 @@ export class BuddyBridge {
    * When the question appeared on the panel, or undefined if it never did. A question that
    * has been up for less than `PROMPT_UNSEEN_MS` has not been seen by anyone, let alone
    * answered, and that is what separates "the link wobbled under a question somebody may
-   * already have answered" from "this buddy is gone" -- which the bridge cannot tell apart
+   * already have answered" from "this pippi is gone" -- which the bridge cannot tell apart
    * at write time, because a link BlueZ has not noticed dying looks identical from here.
    */
   private promptDrawnAt?: number;
@@ -423,9 +423,9 @@ export class BuddyBridge {
    */
   private displaced = false;
   /**
-   * Who may claim the buddy, read off a directory of files named by pid. The
+   * Who may claim the pippi, read off a directory of files named by pid. The
    * bridge stamps it on human input and consults it before reaching for the pet on
-   * its own, which is the only way to know that another window -- not the buddy --
+   * its own, which is the only way to know that another window -- not the pippi --
    * ended its claim. See claims.ts.
    */
   private board: ClaimBoard;
@@ -491,11 +491,11 @@ export class BuddyBridge {
     });
     this.startTimers();
     // Deliberately not connecting. Several pi processes can be open at once and
-    // there is one buddy, so a session that attached merely by starting would
+    // there is one pippi, so a session that attached merely by starting would
     // steal the pet from the window the human is actually in. `connect` happens
     // on human input (noteUserInput) or on an explicit command.
     if (this.enabled && this.config.device && this.config.device !== "") {
-      this.events.onLog?.("info", "standby: press Enter in this session to attach the buddy");
+      this.events.onLog?.("info", "standby: press Enter in this session to attach the pippi");
     }
   }
 
@@ -541,7 +541,7 @@ export class BuddyBridge {
    *
    * This is the only way to find out, which is the entire reason the board exists. A link belongs to the adapter, so the one under us does not have to
    * drop for the pet to stop being ours -- and when it does not drop, this
-   * session keeps reporting a buddy it is not attached to, pushing snapshots the
+   * session keeps reporting a pippi it is not attached to, pushing snapshots the
    * device ignores and queueing approval prompts nobody will ever see there. The
    * newest human decision wins, so this one closes the link it no longer owns
    * rather than arguing with a connection.
@@ -552,7 +552,7 @@ export class BuddyBridge {
     this.displaced = true;
     this.events.onLog?.(
       "warn",
-      `pid ${holder ?? "?"} claimed the buddy in another window; press Enter here to take it back`,
+      `pid ${holder ?? "?"} claimed the pippi in another window; press Enter here to take it back`,
     );
     void this.transport.close().catch(() => undefined);
   }
@@ -568,7 +568,7 @@ export class BuddyBridge {
   /**
    * False until this session has held the link. Distinguishes "another session or
    * no attempt yet" from "we attached and then lost it", which are different
-   * things to show a human: one needs Enter, the other needs the buddy waking up.
+   * things to show a human: one needs Enter, the other needs the pippi waking up.
    */
   get hasAttachedOnce(): boolean {
     return this.everLinkUp;
@@ -579,7 +579,7 @@ export class BuddyBridge {
   }
 
   /**
-   * True between an unasked-for link drop and getting the buddy back (or giving
+   * True between an unasked-for link drop and getting the pippi back (or giving
    * up): the difference between "disconnected" and "disconnected, working on it".
    */
   get reclaiming(): boolean {
@@ -622,7 +622,7 @@ export class BuddyBridge {
    * Connect, taking the link from another pi session if it holds one.
    *
    * Every caller is a human decision -- Enter in this window (noteUserInput),
-   * `/buddy connect`, `/buddy on`, a tool call that needs an answer from a
+   * `/pippi connect`, `/pippi on`, a tool call that needs an answer from a
    * background session -- except the reclaim ladder, which calls it on its own
    * schedule and is bounded by chaseable() and the claim board instead. Nothing here
    * retries on its own: if it did, N open sessions would each reconnect the moment
@@ -641,7 +641,7 @@ export class BuddyBridge {
     if (!this.enabled || !this.sessionOpen) return;
     if (!this.config.device || this.config.device === "") return;
     await this.transport.claim(this.config.device).catch((error) => {
-      // One failure, one message. A buddy that is asleep, out of range, or behind a
+      // One failure, one message. A pippi that is asleep, out of range, or behind a
       // wedged BlueZ fails the same way every time, and a session doing work starts a
       // fresh attempt every few seconds -- so the same fact would arrive as a wall of
       // lines and bury the terminal it was meant to inform.
@@ -653,10 +653,10 @@ export class BuddyBridge {
   }
 
   /**
-   * `/buddy forget`: this session stops wanting the device, so the reclaim policy
+   * `/pippi forget`: this session stops wanting the device, so the reclaim policy
    * stops chasing it. The store is the caller's to clear (it also drops the
    * pairing), and the bridge keeps working: typing here just has nothing to
-   * attach to until a scan finds a buddy again.
+   * attach to until a scan finds a pippi again.
    */
   forgetDevice(): void {
     this.endReclaim();
@@ -665,7 +665,7 @@ export class BuddyBridge {
   }
 
   /**
-   * Human input arrived in this pi window, so the buddy follows it here.
+   * Human input arrived in this pi window, so the pippi follows it here.
    *
    * This is the whole session-hopping policy: the pet belongs to whoever the
    * human last typed at, and since there is one human, claims cannot race. It is
@@ -846,11 +846,11 @@ export class BuddyBridge {
    * poison-sample guard needed there too.
    */
   private pushSample(samples: number[], tokens: number, windowMs: number): boolean {
-    if (!(tokens > 0) || !(windowMs >= BuddyBridge.MIN_TIMED_MS)) return false;
+    if (!(tokens > 0) || !(windowMs >= PippiBridge.MIN_TIMED_MS)) return false;
     const rate = tokens / (windowMs / 1000);
     if (!Number.isFinite(rate) || rate <= 0) return false;
     samples.push(rate);
-    if (samples.length > BuddyBridge.SPEED_WINDOW) samples.shift();
+    if (samples.length > PippiBridge.SPEED_WINDOW) samples.shift();
     return true;
   }
 
@@ -1017,7 +1017,7 @@ export class BuddyBridge {
 
   /**
    * Look up, on a schedule, the one thing that is otherwise invisible from here:
-   * that this session no longer owns the buddy.
+   * that this session no longer owns the pippi.
    *
    * A BlueZ link belongs to the adapter rather than to the process that opened it,
    * which was measured, not theorized: with one window holding the link, a second
@@ -1091,7 +1091,7 @@ export class BuddyBridge {
       this.linkUp = false;
       if (wasUp && this.enabled) {
         // The pet is gone, and the two ways that happens are indistinguishable
-        // from here: the human took it to another window, or the buddy fell over.
+        // from here: the human took it to another window, or the pippi fell over.
         // What used to settle that was a heuristic about how recently this session
         // had the link, and it settled it wrong often enough to trade the pet
         // between two windows nine times in a minute. Now the question goes to the
@@ -1111,12 +1111,12 @@ export class BuddyBridge {
   }
 
   /**
-   * True when there is a saved buddy worth chasing, this session has ever been
-   * typed at, and nothing in it says "leave it alone" (`/buddy off` and
+   * True when there is a saved pippi worth chasing, this session has ever been
+   * typed at, and nothing in it says "leave it alone" (`/pippi off` and
    * session_shutdown both `endReclaim` and clear any timer already running).
    *
    * The stamp on the claim board is not decoration: a session only ever reaches for
-   * the buddy without being asked if a human asked for it here once. A background
+   * the pippi without being asked if a human asked for it here once. A background
    * agent that attached through an approval has no such stamp, so when the human's
    * Enter in another window takes the pet, the background session lets go instead
    * of helping itself back.
@@ -1132,7 +1132,7 @@ export class BuddyBridge {
   }
 
   /**
-   * Whether this session may reach for the buddy on its own, which is not the same
+   * Whether this session may reach for the pippi on its own, which is not the same
    * question as whether a human asked it to. Says so out loud when the answer is no,
    * because the reason it is no is another window -- invisible from here in every
    * other way -- and "press Enter there, or here" is the whole of what a human can
@@ -1150,7 +1150,7 @@ export class BuddyBridge {
    * Date this window's claim on behalf of a human decision, and answer whether this
    * session may now act. A claim *is* this date -- the board is not a record of a
    * claim, it is the claim -- so a stamp that could not be written means there was no
-   * claim to make, and the buddy stays exactly where it is until the human asks again.
+   * claim to make, and the pippi stays exactly where it is until the human asks again.
    * The write failing is not a fault to work around: it may be the filesystem refusing
    * exactly the collision the board exists to avoid.
    */
@@ -1169,20 +1169,20 @@ export class BuddyBridge {
   private boardReason(verdict: { beatenBy: number; ageMs: number; reason: "masked" | "stale" }): string {
     const age = Math.max(1, Math.round(verdict.ageMs / 1000));
     return verdict.reason === "masked"
-      ? `pid ${verdict.beatenBy} has a question on the buddy; leaving the buddy with it`
+      ? `pid ${verdict.beatenBy} has a question on the pippi; leaving the pippi with it`
       : `another window (pid ${verdict.beatenBy}) was typed in ${age}s ago; ` +
-          "leaving the buddy with it -- press Enter here to take it back";
+          "leaving the pippi with it -- press Enter here to take it back";
   }
 
   /**
-   * Take back a buddy that dropped by itself, on the strength of the last time a
+   * Take back a pippi that dropped by itself, on the strength of the last time a
    * human asked for it in this window.
    *
-   * Each attempt asks whether the buddy is advertising first, which is the closest
+   * Each attempt asks whether the pippi is advertising first, which is the closest
    * thing to asking whether another window has it: a connected peripheral stops
-   * advertising, so a buddy a window *holds* cannot be found. What the scan cannot
+   * advertising, so a pippi a window *holds* cannot be found. What the scan cannot
    * see is a window *claiming* -- a claim is release_link and then a 4-6s connect,
-   * and for those seconds the buddy is advertising and looks free to everybody.
+   * and for those seconds the pippi is advertising and looks free to everybody.
    * That is why the scan is not what keeps two windows honest, and cannot be: the
    * claim board is. Every attempt here asks it first, so a chase stops the moment
    * another window becomes the one a human touched last -- and the grace above is
@@ -1202,7 +1202,7 @@ export class BuddyBridge {
       delay: this.config.reclaimFirstMs,
       startedAt: now,
     };
-    this.events.onLog?.("info", "buddy link lost; taking it back");
+    this.events.onLog?.("info", "pippi link lost; taking it back");
     this.scheduleReclaim();
   }
 
@@ -1227,20 +1227,20 @@ export class BuddyBridge {
       return;
     }
     // The board is asked before the radio is, on every attempt: it is two syscalls,
-    // and it is the only thing that can tell a buddy another window is holding from
-    // a buddy that fell over. A chase that ignores it is a claim, and a claim is a
+    // and it is the only thing that can tell a pippi another window is holding from
+    // a pippi that fell over. A chase that ignores it is a claim, and a claim is a
     // disconnect on whoever has the link.
     if (!this.boardAllowsClaim()) return this.endReclaim();
     if (Date.now() >= cycle.deadline) {
       this.endReclaim();
       this.events.onLog?.(
         "warn",
-        `buddy did not come back after ${Math.max(1, Math.round(this.config.reclaimMs / 1000))}s; press Enter here to attach it`,
+        `pippi did not come back after ${Math.max(1, Math.round(this.config.reclaimMs / 1000))}s; press Enter here to attach it`,
       );
       return;
     }
     this.reclaimScanning = true;
-    const waiting = await this.buddyWaiting();
+    const waiting = await this.pippiWaiting();
     this.reclaimScanning = false;
     // Either the timer was cancelled (a claim landed, the bridge was turned off)
     // or a newer drop re-armed it while the scan was out; either way this
@@ -1253,12 +1253,12 @@ export class BuddyBridge {
   }
 
   /**
-   * Is the buddy awake and unclaimed right now? A scan that fails and a scan
+   * Is the pippi awake and unclaimed right now? A scan that fails and a scan
    * that found nothing get the same answer -- not found -- and both mean "ask
    * again later" rather than "grab it anyway", so a busy adapter cannot turn
    * into a link stolen from another window.
    */
-  private async buddyWaiting(): Promise<boolean> {
+  private async pippiWaiting(): Promise<boolean> {
     const device = (this.config.device ?? "").trim().toLowerCase();
     const name = (this.config.deviceName ?? "").trim().toLowerCase();
     if (!device) return false;
@@ -1286,7 +1286,7 @@ export class BuddyBridge {
     if (!this.reclaim) return;
     const secs = Math.max(1, Math.round((Date.now() - this.reclaim.startedAt) / 1000));
     this.endReclaim();
-    this.events.onLog?.("info", `buddy back after ${secs}s`);
+    this.events.onLog?.("info", `pippi back after ${secs}s`);
   }
 
   // ------------------------------------------------------------- device lines
@@ -1318,7 +1318,7 @@ export class BuddyBridge {
         return;
       }
       const outcome = decision.decision === "once" ? "once" : "deny";
-      this.events.onLog?.("info", `${decision.id} answered ${outcome} on the buddy`);
+      this.events.onLog?.("info", `${decision.id} answered ${outcome} on the pippi`);
       active.resolve(outcome);
       return;
     }
@@ -1430,7 +1430,7 @@ export class BuddyBridge {
    */
   private async preDelayFor(priority: "human" | "approval"): Promise<void> {
     // Nothing held and nothing targetable: there is no handover in flight to protect,
-    // and a session with no buddy configured has to fall through to the terminal right
+    // and a session with no pippi configured has to fall through to the terminal right
     // away -- waiting first would be a silent tax on every gated tool call in a window
     // that is not using the pet at all.
     if (this.connected || (this.config.device ?? "") === "") return;
@@ -1446,7 +1446,7 @@ export class BuddyBridge {
    * Wait out another session's question. Bounded by that question's own timeout -- the
    * clock it runs on is not ours, and past that point it is either answered or gone --
    * and then the ask falls back to the terminal, which is the degraded path the bridge
-   * already has for a buddy it cannot reach.
+   * already has for a pippi it cannot reach.
    */
   private async waitForMask(): Promise<boolean> {
     for (;;) {
@@ -1463,7 +1463,7 @@ export class BuddyBridge {
       if (left <= 0) {
         this.events.onLog?.(
           "warn",
-          `pid ${this.board.maskOwner()} has had a question on the buddy for ` +
+          `pid ${this.board.maskOwner()} has had a question on the pippi for ` +
             `${Math.max(1, Math.round(held.ageMs / 1000))}s; asking in the terminal`,
         );
         return false;
@@ -1513,7 +1513,7 @@ export class BuddyBridge {
       };
       // pi's own abort signal, which is the agent's, not the human's: a new message, an
       // Escape, or anything else that cancels the tool call lands here. It is worth
-      // naming in the log because it is the one path where the buddy's answer can arrive
+      // naming in the log because it is the one path where the pippi's answer can arrive
       // for a question this session has already given up on.
       const onAbort = () => finish("unavailable", "pi called off the tool call");
 
@@ -1583,7 +1583,7 @@ export class BuddyBridge {
    * So the prompt rides the drop. `handleTransportState` sends a snapshot when the link
    * comes back and `buildSnapshot` derives the prompt from `activePrompt`, so the same
    * question with the same id goes back to the panel and an answer to it resolves again.
-   * The grace timer is what keeps a buddy that is really gone from turning that into an
+   * The grace timer is what keeps a pippi that is really gone from turning that into an
    * infinite wait, and it is the only thing standing between `approvalTimeoutMs: 0` and a
    * tool call that never ends because a device was switched off.
    */
@@ -1594,7 +1594,7 @@ export class BuddyBridge {
     const drawnFor = this.promptDrawnAt === undefined ? -1 : Date.now() - this.promptDrawnAt;
     if (!this.promptOnPanel || grace <= 0 || drawnFor < PROMPT_UNSEEN_MS) {
       // Either the panel never had it, or it has had it for less than a second: nobody could
-      // have answered it yet, so there is no press in flight to honour. A buddy that cannot
+      // have answered it yet, so there is no press in flight to honour. A pippi that cannot
       // be reached is undeliverable, which is not the same as unanswered, and the session
       // should hear that now rather than after a grace nobody could use. (The transport
       // reports a dead link late, so "how long the question was up" is the only evidence this
@@ -1607,14 +1607,14 @@ export class BuddyBridge {
     // would need the timer hoisted out of `runApproval` into a field and a resume path, for a
     // story ("the radio ate my timeout") nobody acting on the outcome cares about. What the
     // grace adds on top is a second, shorter bound, and it is the one that decides what a
-    // buddy that never comes back is called -- `unavailable`, not `timeout`.
+    // pippi that never comes back is called -- `unavailable`, not `timeout`.
     this.events.onLog?.(
       "info",
       `link dropped with ${active.id} on the panel; holding the question for ${Math.round(grace / 1000)}s`,
     );
     this.promptGrace = setTimeout(() => {
       this.promptGrace = undefined;
-      this.rejectActivePrompt("unavailable", `the buddy had not come back in ${Math.round(grace / 1000)}s`);
+      this.rejectActivePrompt("unavailable", `the pippi had not come back in ${Math.round(grace / 1000)}s`);
     }, grace);
   }
 

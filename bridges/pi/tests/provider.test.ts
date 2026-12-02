@@ -21,7 +21,7 @@ import {
   encodeSnapshot,
   providerBadgeKey,
 } from "../protocol.ts";
-import { BuddyBridge, MemoryStateStore } from "../bridge.ts";
+import { PippiBridge, MemoryStateStore } from "../bridge.ts";
 import type { BridgeTransport, ScanResult, TransportEvent } from "../transport.ts";
 
 /** The quiet transport: this file is about which fields appear, not the radio. */
@@ -112,7 +112,7 @@ test("an absent provider is absent from the wire, not empty", () => {
 
 test("the bridge only repaints for a provider that changed", () => {
   const sink = new Sink();
-  const bridge = new BuddyBridge(sink, new MemoryStateStore());
+  const bridge = new PippiBridge(sink, new MemoryStateStore());
   assert.equal(bridge.buildSnapshot().provider, undefined);
 
   bridge.noteProvider("anthropic");

@@ -663,7 +663,7 @@ export class BluezBus extends EventEmitter {
         }
         auth.anonymous = true;
         auth.buffer = rest;
-        this.socket?.write(`AUTH ANONYMOUS ${Buffer.from("pi-buddy").toString("hex")}\r\n`);
+        this.socket?.write(`AUTH ANONYMOUS ${Buffer.from("pi-pippi").toString("hex")}\r\n`);
         continue;
       }
       auth.buffer = rest;
@@ -937,14 +937,14 @@ function parseMessage(frame: Buffer): Incoming {
   return out;
 }
 
-/** PI_BUDDY_DBUS_DEBUG=1 dumps frames; every wire bug so far was invisible without it. */
+/** PI_PIPPI_DBUS_DEBUG=1 dumps frames; every wire bug so far was invisible without it. */
 function debug(text: string): void {
-  if (process.env.PI_BUDDY_DBUS_DEBUG) console.error("[dbus]", text);
+  if (process.env.PI_PIPPI_DBUS_DEBUG) console.error("[dbus]", text);
 }
 
-/** Frames are long; only `PI_BUDDY_DBUS_DEBUG=full` dumps them whole. */
+/** Frames are long; only `PI_PIPPI_DBUS_DEBUG=full` dumps them whole. */
 function hex(buffer: Buffer): string {
-  const limit = process.env.PI_BUDDY_DBUS_DEBUG === "full" ? buffer.length : 240;
+  const limit = process.env.PI_PIPPI_DBUS_DEBUG === "full" ? buffer.length : 240;
   return buffer.toString("hex", 0, Math.min(buffer.length, limit));
 }
 

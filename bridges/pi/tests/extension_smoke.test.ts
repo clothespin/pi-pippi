@@ -88,15 +88,15 @@ const events: Record<string, unknown> = {
 };
 
 test("the extension loads and every handler runs", async () => {
-  process.env.PI_BUDDY_TRANSPORT = "null";
+  process.env.PI_PIPPI_TRANSPORT = "null";
   // Approvals off: a gated tool would try to ask a device that is not there, and
   // the policy itself is covered by approvals.test.ts.
-  process.env.PI_BUDDY_APPROVALS = "off";
+  process.env.PI_PIPPI_APPROVALS = "off";
   // A specified report, so the poll runs through the same code a provider's answer
   // would take -- including the warning that says the numbers are not from a
   // provider, which is the line that crashed a session from inside a timer.
-  process.env.PI_BUDDY_USAGE_SPEC = "5h=50,7d=25";
-  delete process.env.PI_BUDDY_DISABLE;
+  process.env.PI_PIPPI_USAGE_SPEC = "5h=50,7d=25";
+  delete process.env.PI_PIPPI_DISABLE;
 
   const pi = stubPi();
   const mod = await import("../index.ts");

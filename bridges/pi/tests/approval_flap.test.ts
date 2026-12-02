@@ -3,7 +3,7 @@
 // The failure this exists for was invisible by construction. The link wobbled while a
 // tool call was parked on an approval; the bridge called the question off, told the
 // terminal to ask instead, and the write that would have cleared the panel went nowhere
-// because the link was down. So the human was left staring at a question on the buddy,
+// because the link was down. So the human was left staring at a question on the pippi,
 // pressed A, watched the pet acknowledge it -- and the answer arrived for a prompt the
 // bridge had stopped tracking, and was thrown away. The tool call was still waiting in a
 // terminal for a decision they were sure they had already made.
@@ -11,7 +11,7 @@
 // Two properties, both tested here:
 //   - a drop holds the question open, and the same prompt id goes back to the panel when
 //     the link returns, so the answer the human already pressed still resolves it;
-//   - a buddy that stays gone still ends the wait, because a switched-off device must not
+//   - a pippi that stays gone still ends the wait, because a switched-off device must not
 //     be able to hold a tool call open forever.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -19,12 +19,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { BuddyBridge, MemoryStateStore, PROMPT_UNSEEN_MS } from "../bridge.ts";
+import { PippiBridge, MemoryStateStore, PROMPT_UNSEEN_MS } from "../bridge.ts";
 
 import type { BridgeEvent, BridgeTransport, TransportState } from "../transport.ts";
 
 /**
- * A buddy that remembers what it was asked and owes an answer, like the real one does while
+ * A pippi that remembers what it was asked and owes an answer, like the real one does while
  * the dialog is up. A panel that erased a question does not answer it afterwards, which is
  * what makes the clearing snapshot worth asserting on rather than eyeballing.
  */
@@ -85,7 +85,7 @@ class Radio implements BridgeTransport {
     }
     const prompt = parsed?.prompt;
     if (prompt === undefined) {
-      // The panel's dialog is gone, and a buddy that answers a question it is not
+      // The panel's dialog is gone, and a pippi that answers a question it is not
       // showing is a bug in the toy and in the bridge's expectations of it.
       this.owed.clear();
       return;
@@ -108,8 +108,8 @@ class Radio implements BridgeTransport {
 
 const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function started(radio: Radio, extra: Record<string, unknown> = {}): Promise<BuddyBridge> {
-  const bridge = new BuddyBridge(radio, new MemoryStateStore(), {});
+async function started(radio: Radio, extra: Record<string, unknown> = {}): Promise<PippiBridge> {
+  const bridge = new PippiBridge(radio, new MemoryStateStore(), {});
   await bridge.start({
     approvals: "all",
     approvalTimeoutMs: 30_000,
@@ -132,7 +132,7 @@ test("a question outlives a link that comes back", async () => {
   await tick(30);
   const id = bridge.buildSnapshot().prompt?.id;
   assert.ok(id, "the question never reached the panel");
-  // Long enough that a human has read it. Below that, a drop is a buddy that is gone and the
+  // Long enough that a human has read it. Below that, a drop is a pippi that is gone and the
   // bridge is right to say so immediately -- the other test in this file covers that case.
   await tick(PROMPT_UNSEEN_MS + 200);
 
@@ -156,7 +156,7 @@ test("a question outlives a link that comes back", async () => {
   await bridge.stop();
 });
 
-test("a buddy that stays gone still ends the wait", async () => {
+test("a pippi that stays gone still ends the wait", async () => {
   const radio = new Radio();
   const bridge = await started(radio, { promptLinkGraceMs: 120 });
   const asked = bridge.requestApproval({ tool: "bash", hint: "gone" });
@@ -186,7 +186,7 @@ test("answering clears the grace timer", async () => {
 });
 
 test("a cleared question is not answered afterwards", async () => {
-  // The toy's half of the contract, because a bridge test against a buddy that answers
+  // The toy's half of the contract, because a bridge test against a pippi that answers
   // regardless would pass the bug straight through: the panel shows a question, is told
   // it is over, and then must not answer it.
   const radio = new Radio();

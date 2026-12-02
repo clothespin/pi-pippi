@@ -1,5 +1,5 @@
 /**
- * A buddy that is not there.
+ * A pippi that is not there.
  *
  * The bridge is mostly a state machine about ownership, prompts and file
  * transfer, and none of that needs a radio to be wrong or right. This transport
@@ -11,7 +11,7 @@
  * It is a stand-in, not a simulator of the device's bugs: it never fragments a
  * line, never runs out of heap, and always answers. Radio behaviour -- MTU,
  * fragmentation, drops, the claim board's timing -- only `ble.ts` exercises, and
- * only a real buddy settles those.
+ * only a real pippi settles those.
  */
 
 import { parseDeviceLine } from "./protocol.ts";
@@ -28,9 +28,9 @@ export interface SimTransportOptions {
 }
 
 /** The pet's side of the protocol, minus the pet. */
-class FakeBuddy {
+class FakePippi {
   readonly address = "SIM-000000";
-  readonly name = "Buddy-SIM";
+  readonly name = "Pippi-SIM";
   readonly secure = true;
   readonly mtu = 23;
 
@@ -113,7 +113,7 @@ class FakeBuddy {
       const prompt = line.prompt as Record<string, unknown>;
       const id = prompt.id === undefined ? undefined : String(prompt.id);
       // Any question still owed that is not this one has been replaced on the panel, and
-      // a buddy that answers a question nobody is asking is a bug in the toy.
+      // a pippi that answers a question nobody is asking is a bug in the toy.
       this.cancelOwed(id);
       if (this.autoDecision && id && id !== this.pendingPrompt) {
         this.pendingPrompt = id;
@@ -166,7 +166,7 @@ function decodeChunk(text: string): number | undefined {
 }
 
 /**
- * A transport whose buddy is a few lines of TypeScript.
+ * A transport whose pippi is a few lines of TypeScript.
  *
  * There is no link to keep and nobody to claim it from, so `connect()` cannot
  * fail and `claim()` is `connect()`: the ownership rules live above this, in
@@ -176,7 +176,7 @@ export class SimTransport extends ListenerBase implements BridgeTransport {
   readonly kind = "simulate";
   state: TransportState = { connected: false };
 
-  private readonly fake: FakeBuddy;
+  private readonly fake: FakePippi;
   private readonly tap: WireTap;
   private log: (level: "info" | "warn", message: string) => void;
   private scanning = false;
@@ -184,10 +184,10 @@ export class SimTransport extends ListenerBase implements BridgeTransport {
   constructor(options: SimTransportOptions = {}) {
     super();
     this.log = options.log ?? (() => {});
-    this.tap = new WireTap(options.wireLogPath ?? process.env.PI_BUDDY_WIRE_LOG);
-    this.fake = new FakeBuddy(
-      options.autoDecision ?? process.env.PI_BUDDY_AUTO_ANSWER,
-      options.autoDelayMs ?? numberFromEnv(process.env.PI_BUDDY_AUTO_DELAY_MS, 200),
+    this.tap = new WireTap(options.wireLogPath ?? process.env.PI_PIPPI_WIRE_LOG);
+    this.fake = new FakePippi(
+      options.autoDecision ?? process.env.PI_PIPPI_AUTO_ANSWER,
+      options.autoDelayMs ?? numberFromEnv(process.env.PI_PIPPI_AUTO_DELAY_MS, 200),
       (line) => {
         this.tap.record("rx", JSON.stringify(line));
         this.emit({ type: "line", line });
@@ -196,7 +196,7 @@ export class SimTransport extends ListenerBase implements BridgeTransport {
   }
 
   async start(): Promise<void> {
-    this.emit({ type: "log", level: "info", message: "simulated buddy ready" });
+    this.emit({ type: "log", level: "info", message: "simulated pippi ready" });
   }
 
   async connect(): Promise<void> {

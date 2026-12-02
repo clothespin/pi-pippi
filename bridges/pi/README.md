@@ -1,4 +1,4 @@
-# pi ↔ Buddy desk-pet bridge
+# pi ↔ Pippi desk-pet bridge
 
 A [pi](https://github.com/earendil-works/pi) extension that streams a live pi
 session to an M5Stack desk pet over Bluetooth Low Energy, and turns the
@@ -25,13 +25,13 @@ marshals the D-Bus wire format itself — no native modules, no venv, nothing to
 install — and `ble.ts` turns that into a link. If the bus misbehaves the bridge
 degrades to "disconnected"; it never takes a pi session down with it.
 
-`transport.ts` is the seam. `simulate.ts` is a buddy made of TypeScript that
+`transport.ts` is the seam. `simulate.ts` is a pippi made of TypeScript that
 answers the same calls, which is what `--simulate` and the offline tests run
 against.
 
 ## Install
 
-Requirements: Node 20+ (pi itself) and, for a real buddy on Linux, BlueZ with
+Requirements: Node 20+ (pi itself) and, for a real pippi on Linux, BlueZ with
 D-Bus access. Nothing has to be installed for the radio — the desktop session is
 already talking to BlueZ.
 
@@ -40,12 +40,12 @@ already talking to BlueZ.
 pi install ./bridges/pi
 ```
 
-Then `/reload` inside pi (or start a new session) and run `/buddy on`. Check what
+Then `/reload` inside pi (or start a new session) and run `/pippi on`. Check what
 pi has registered with `pi list`, and undo with `pi remove ./bridges/pi`.
 
 It loads in place rather than being copied, because `package.json` declares the
 entry point under `pi.extensions` — so editing these files and running `/reload`
-is the whole development loop. `PI_BUDDY_DISABLE=1` loads the extension but keeps
+is the whole development loop. `PI_PIPPI_DISABLE=1` loads the extension but keeps
 it off. For a single throwaway trial without touching settings, use `-e`:
 
 ```bash
@@ -55,26 +55,26 @@ pi -e ./bridges/pi
 ## Use
 
 ```
-/buddy scan                  find buddies (filters by NUS service UUID)
-/buddy connect             → pick one, or: /buddy connect AA:BB:CC:DD:EE:FF
-/buddy status              link, battery, encryption, tokens, last snapshot
-/buddy approvals <policy>  off | dangerous | all
-/buddy tag [name]          what this window is called on the pet
-/buddy name <pet>          rename the pet on the device
-/buddy owner [name]        whose desk this is (git user.name by default)
-/buddy push <folder>       stream a GIF character pack to the device
-/buddy ping                poll {"cmd":"status"} and print the reply
-/buddy forget              unpair and stop auto-connecting
-/buddy on | off            disable the bridge without unloading it
+/pippi scan                  find pippis (filters by NUS service UUID)
+/pippi connect             → pick one, or: /pippi connect AA:BB:CC:DD:EE:FF
+/pippi status              link, battery, encryption, tokens, last snapshot
+/pippi approvals <policy>  off | dangerous | all
+/pippi tag [name]          what this window is called on the pet
+/pippi name <pet>          rename the pet on the device
+/pippi owner [name]        whose desk this is (git user.name by default)
+/pippi push <folder>       stream a GIF character pack to the device
+/pippi ping                poll {"cmd":"status"} and print the reply
+/pippi forget              unpair and stop auto-connecting
+/pippi on | off            disable the bridge without unloading it
 ```
 
 Nothing is sent until this session attaches. A session does not attach by
 starting — it attaches when you type in it (see
-[Multiple pi sessions](#multiple-pi-sessions)), or on `/buddy connect` / `/buddy
+[Multiple pi sessions](#multiple-pi-sessions)), or on `/pippi connect` / `/pippi
 on`. Once attached, the bridge pushes a snapshot on change, a keepalive every
 10s, and polls `status` every 15s — the budgets `REFERENCE.md` asks for. The
 footer shows `● Pi-A3F2 · 81% · busy` while linked, and
-`○ buddy: standby (Enter to attach)` while it is waiting for you.
+`○ pippi: standby (Enter to attach)` while it is waiting for you.
 
 ### Approvals
 
@@ -116,9 +116,9 @@ no longer a plain `rm`. `rm -rf /tmp` always asks.
 When a call is gated you get **both** prompts at once: pi's confirm dialog in
 the terminal and `prompt:{id,tool,hint}` on the device. Whichever answers
 first wins and the other is dismissed, so the device is usable as the only
-interface (`/buddy` dialogs notwithstanding). No answer within 60s blocks the
-tool call with an explanation; set `PI_BUDDY_APPROVAL_TIMEOUT=0` to wait
-forever, or `PI_BUDDY_ON_TIMEOUT=allow` to fail open. The 60s is one number and
+interface (`/pippi` dialogs notwithstanding). No answer within 60s blocks the
+tool call with an explanation; set `PI_PIPPI_APPROVAL_TIMEOUT=0` to wait
+forever, or `PI_PIPPI_ON_TIMEOUT=allow` to fail open. The 60s is one number and
 it bounds both surfaces: the pet's dialog is cleared by the host when it expires
 (the device counts up and turns red at 10s, but nothing on it dismisses a
 question), and the terminal dialog now closes on the same clock rather than
@@ -126,7 +126,7 @@ waiting out a human who has left the desk. An expired dialog is not a denial --
 it is the absence of an answer, and the call stays blocked either way.
 
 If this session cannot ask the human, the call is *not* silently allowed. A session that
-does not hold the buddy falls back to pi's confirm dialog in that session's terminal, which
+does not hold the pippi falls back to pi's confirm dialog in that session's terminal, which
 is still ours. Only when there is no terminal to ask in either (headless `pi -p`, no `--mode`
 UI) does the call go through, with a warning, rather than deadlock pi.
 
@@ -138,7 +138,7 @@ this session had stopped tracking. The tool call then waited in a terminal for a
 they were sure they had already given, and the log line said nothing a human could act on. So
 the prompt outlives the drop (`promptLinkGraceMs`, default 20s), keeps its id, and goes back
 to the panel when the link does -- which is what makes the answer match. Two things still end
-the wait: the grace, which reports `unavailable` (undeliverable, not unanswered) if the buddy
+the wait: the grace, which reports `unavailable` (undeliverable, not unanswered) if the pippi
 has not come back; and the approval timeout, which is the human's clock and keeps running
 because a second of Bluetooth is not extra time to answer in. A question that was on the
 panel for less than a second when the link went is treated as never drawn -- nobody could have
@@ -149,17 +149,17 @@ that a button was pressed and thrown away.
 
 **One gated turn is one claim, and one failure is one message.** pi runs the tool
 calls of an assistant turn concurrently, so five gated calls arrive at once and each
-one wants the buddy; they now share a single claim. They used not to, and the result
+one wants the pippi; they now share a single claim. They used not to, and the result
 was a wall of connect and disconnect lines in the terminal: five `Disconnect`s at a
 device that was connected to nobody, five dials each torn down by the next, and a
 failure logged for every teardown. Same on the radio side -- a claim checks whether
 BlueZ thinks the device is connected before hanging anybody up, and a dial that fails
 backs off (1s to 15s) instead of asking the adapter once a second forever, because a
-buddy that is off will stay off through all of them.
+pippi that is off will stay off through all of them.
 
 ### Multiple pi sessions
 
-One buddy, many pi windows, no daemon and no lock file. **The pet belongs to
+One pippi, many pi windows, no daemon and no lock file. **The pet belongs to
 whichever session the human typed in last.** Pressing Enter in a window claims
 it from whatever window had it; the previous session lets go and stops trying to
 get it back until you type there.
@@ -174,26 +174,26 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   at all.
 * **A claim takes the link over, and the board -- not the radio -- decides who had
   it.** A BlueZ connection belongs to the adapter, not the process, and a connected
-  peripheral stops advertising, so a buddy held by another window is not busy but
+  peripheral stops advertising, so a pippi held by another window is not busy but
   unreachable. `claim` asks BlueZ to drop the old link first (`ble.ts:releaseLink`).
   What the adapter does *not* do is make that exclusive: with one window already
-  holding the buddy, a second one's `Connect` was answered with success on the same
+  holding the pippi, a second one's `Connect` was answered with success on the same
   ACL, the first window saw no drop at all, and both of their `status` requests were
   served -- by two interleaved replies, which is what a `non-JSON from device` warning
-  is. Two sessions on one link is not a fight someone loses; it is a buddy whose
+  is. Two sessions on one link is not a fight someone loses; it is a pippi whose
   answers nobody can read. So nothing here is enforced by the radio: the board below is
   the only arbiter, and a claim without checking it is a claim on your own session's
   data.
 * **A drop nobody asked for is chased back.** A reset, a flash, a battery swapped, a
   walk out of range: the link dies and no human decided anything, so waiting for Enter
-  asks you to fix something you did not do. The bridge takes the buddy back by itself:
+  asks you to fix something you did not do. The bridge takes the pippi back by itself:
   first try 2s after the drop, then doubling to a 20s cap, for 2 minutes
-  (`PI_BUDDY_RECLAIM`; `0` never chases), and the status line reads `reconnecting…`
+  (`PI_PIPPI_RECLAIM`; `0` never chases), and the status line reads `reconnecting…`
   while it runs. Measured on hardware: forced drop, link back in 6s, nobody touched
   anything. A chase is not free, though -- it may only spend what the human last gave
   it, which is the next bullet.
-* **Who may claim the buddy is a directory, not a guess.** The board is
-  `$PI_BUDDY_CLAIM_DIR` (`/tmp/pi-buddy-claims` by default) holding one empty file per
+* **Who may claim the pippi is a directory, not a guess.** The board is
+  `$PI_PIPPI_CLAIM_DIR` (`/tmp/pi-pippi-claims` by default) holding one empty file per
   session pid:
 
   ```bash
@@ -218,16 +218,16 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   anyone holding this" and never "who did the human last ask for", and a chase driven
   off the first question takes the pet off the window the human is in. Measured between
   two windows on one machine before the board existed: nine hand-overs in 56s, held 3s,
-  stolen, repeat, both sides logging `buddy back after 11s` and neither able to see that
+  stolen, repeat, both sides logging `pippi back after 11s` and neither able to see that
   it is the one being stolen from. Not two windows disagreeing about a decision -- both
   were obeying their own retry, and a retry that acts on the radio instead of on the
-  board re-awards the buddy to whoever is doing it. Asking the directory before every
+  board re-awards the pippi to whoever is doing it. Asking the directory before every
   attempt is what turns nine exchanges into one: the window the human left stands down,
   logs which pid beat it, and stops.
-* **A dial that never lands is stopped, and said once.** Between "the buddy is asleep"
+* **A dial that never lands is stopped, and said once.** Between "the pippi is asleep"
   and "the machine it lives on is powered off" the radio looks identical, and a retry
   ladder cannot tell them apart -- so the ladder has a budget (90s). Spending it ends
-  the loop with one sentence, `buddy did not answer in Ns; press Enter here to try
+  the loop with one sentence, `pippi did not answer in Ns; press Enter here to try
   again`, and leaves `not reachable` in the state for the status line. An unbounded
   retry is not patience: it is a process quietly talking to a device no human is
   waiting for, showing "connecting" forever when the true answer is "I can't reach it".
@@ -243,7 +243,7 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   would never be read on it. So each keepalive asks the board the same question a claim
   would, and a newer stamp anywhere means this session closes the link it no longer owns
   and says who has it. A *mask* is deliberately not a takeover: another window holding a
-  question is not holding the pet, and standing down for it would hand the buddy to
+  question is not holding the pet, and standing down for it would hand the pippi to
   whoever asked first.
 
 * **An approval outranks the board, and masks it.** A tool call blocked on an answer is
@@ -255,11 +255,11 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   and every party decides whether that question still exists by the same subtraction:
 
   ```bash
-  [ $(($(date +%s) - $(stat -c %Y "$BOARD/APPROVAL"))) -gt $PI_BUDDY_APPROVAL_TIMEOUT ]
+  [ $(($(date +%s) - $(stat -c %Y "$BOARD/APPROVAL"))) -gt $PI_PIPPI_APPROVAL_TIMEOUT ]
   ```
 
   One constant, no negotiation, nothing to hand back: a session that died mid-question
-  stops being a question by arithmetic and the buddy comes back around by itself. The
+  stops being a question by arithmetic and the pippi comes back around by itself. The
   terminal dialog this session falls back to is bounded by that same constant -- it used
   to have no deadline at all, which is how an AFK human ended up with an approval
   arriving an hour later on a tool call pi had long since given up on. If the claim
@@ -270,17 +270,17 @@ cannot be in flight at once, so there is nothing to arbitrate. Concretely:
   its approvals (they seize). "Latest activity wins" was the alternative, and it
   flaps constantly.
 
-Worth knowing: `/buddy scan` finds nothing while the buddy is attached, because a
+Worth knowing: `/pippi scan` finds nothing while the pippi is attached, because a
 connected peripheral stops advertising — that is Bluetooth, not a bug.
 
 ### Which window is asking
 
-Because several windows can hold the buddy, an approval can arrive from a session
+Because several windows can hold the pippi, an approval can arrive from a session
 you are not looking at. Each one sends a short tag with its prompt and the pet
 draws it beside the timer: `approve? 12s  [m5sta]`. The default is the working
 directory's name, so two windows in two projects tell themselves apart for free;
-`/buddy tag <name>` renames this one, and `PI_BUDDY_TAG` does it from the shell for
-people who script tmux layouts. `/buddy tag` with no argument reports the current
+`/pippi tag <name>` renames this one, and `PI_PIPPI_TAG` does it from the shell for
+people who script tmux layouts. `/pippi tag` with no argument reports the current
 name, which is how you find out which window is `[m5sta]` without walking around
 the desk.
 
@@ -297,25 +297,25 @@ Environment variables (all optional; every one is read at session start):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PI_BUDDY_DISABLE` | — | `1` loads the extension but keeps it off |
-| `PI_BUDDY_TRANSPORT` | `ble` | `ble` \| `simulate` \| `null` |
-| `PI_BUDDY_DEVICE` | saved device | address to auto-connect |
-| `PI_BUDDY_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` |
-| `PI_BUDDY_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
-| `PI_BUDDY_ON_TIMEOUT` | `block` | `block` \| `allow` |
-| `PI_BUDDY_RECLAIM` | `120` | seconds to chase a buddy that dropped by itself; `0` never chases |
-| `PI_BUDDY_CLAIM_DIR` | `/tmp/pi-buddy-claims` | the claim board: who may take the buddy, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_BUDDY_STATE_DIR` if you relocate that |
-| `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
-| `PI_BUDDY_TAG` | working directory's name | shown beside an approval on the pet |
-| `PI_BUDDY_PROVIDER` | the session's model provider | whose mark to wear beside the pet |
-| `PI_BUDDY_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
-| `PI_BUDDY_WIRE_LOG` | — | append every tx/rx line to a file |
-| `PI_BUDDY_STATE_DIR` | `$XDG_CACHE_HOME/pi-buddy` | where the device address, owner and daily token counter live |
-| `PI_BUDDY_USAGE_INTERVAL` | `300` | seconds between usage queries; `0` leaves the usage rows off |
-| `PI_BUDDY_USAGE_LOW` | `5` | percentage under which a usage bar blinks red |
-| `PI_BUDDY_USAGE_SPEC` | — | draw these meters instead of asking a provider — see below |
+| `PI_PIPPI_DISABLE` | — | `1` loads the extension but keeps it off |
+| `PI_PIPPI_TRANSPORT` | `ble` | `ble` \| `simulate` \| `null` |
+| `PI_PIPPI_DEVICE` | saved device | address to auto-connect |
+| `PI_PIPPI_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` |
+| `PI_PIPPI_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
+| `PI_PIPPI_ON_TIMEOUT` | `block` | `block` \| `allow` |
+| `PI_PIPPI_RECLAIM` | `120` | seconds to chase a pippi that dropped by itself; `0` never chases |
+| `PI_PIPPI_CLAIM_DIR` | `/tmp/pi-pippi-claims` | the claim board: who may take the pippi, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_PIPPI_STATE_DIR` if you relocate that |
+| `PI_PIPPI_OWNER` | git user, else `$USER` | shown by the `owner` command |
+| `PI_PIPPI_TAG` | working directory's name | shown beside an approval on the pet |
+| `PI_PIPPI_PROVIDER` | the session's model provider | whose mark to wear beside the pet |
+| `PI_PIPPI_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
+| `PI_PIPPI_WIRE_LOG` | — | append every tx/rx line to a file |
+| `PI_PIPPI_STATE_DIR` | `$XDG_CACHE_HOME/pi-pippi` | where the device address, owner and daily token counter live |
+| `PI_PIPPI_USAGE_INTERVAL` | `300` | seconds between usage queries; `0` leaves the usage rows off |
+| `PI_PIPPI_USAGE_LOW` | `5` | percentage under which a usage bar blinks red |
+| `PI_PIPPI_USAGE_SPEC` | — | draw these meters instead of asking a provider — see below |
 
-`PI_BUDDY_USAGE_SPEC` exists because there are sessions whose usage cannot be
+`PI_PIPPI_USAGE_SPEC` exists because there are sessions whose usage cannot be
 asked about and layouts that cannot be seen without it: a model served by a local
 backend has no subscription and no balance to draw down, and the second quota
 window of an account that has only used one takes a week of real use to produce. It
@@ -334,13 +334,13 @@ account it is, so `openai-codex` is sent as `openai` and `Kimi For Coding` as
 `moonshot`; a proxy pi knows nothing about — `llama-swap`, `my-box-lan` — goes
 through as it came and the pet draws a square coloured from a hash of it with its
 initial on top, which is the designed answer and not a missing logo. Set
-`PI_BUDDY_PROVIDER=anthropic` when you know better than the endpoint: llama-swap
+`PI_PIPPI_PROVIDER=anthropic` when you know better than the endpoint: llama-swap
 serving Claude should wear Claude's mark, and only you have configured the box.
 
 Settings that persist across sessions (`state.ts`): the paired address, the
 approvals policy, on/off, and the token counter — which resets at local
 midnight so the pet's "tokens today" matches a day of work, not a week. An
-explicit `PI_BUDDY_APPROVALS` / `PI_BUDDY_DEVICE` for one run wins over what
+explicit `PI_PIPPI_APPROVALS` / `PI_PIPPI_DEVICE` for one run wins over what
 was saved. The session tag is the one setting that deliberately does not persist.
 
 ## Development
@@ -351,7 +351,7 @@ node --test tests/                                   # 210 tests, no radio
 node dev-run.mjs --smoke                             # end-to-end against the simulator
 ```
 
-`tests/simulate.test.ts` drives the scripted buddy (`simulate.ts`: acks, scans,
+`tests/simulate.test.ts` drives the scripted pippi (`simulate.ts`: acks, scans,
 connect failures, chunk accounting), and `tests/ble.test.ts` runs the real BlueZ
 code path against a fake D-Bus — including the tree recorded from a live adapter
 in `tests/fixtures/bluez_gatt_tree.json`, because a fake built from memory hides
@@ -361,7 +361,7 @@ exactly the hardware-only bug class. `dev-run.mjs` is the manual harness:
 node dev-run.mjs                       # simulator: snapshots + a self-answered prompt
 node dev-run.mjs --ble --scan          # real radio: scan
 node dev-run.mjs --ble --target AA:BB:CC:DD:EE:FF --keep
-PI_BUDDY_WIRE_LOG=/tmp/wire.log node dev-run.mjs
+PI_PIPPI_WIRE_LOG=/tmp/wire.log node dev-run.mjs
 ```
 
 To type-check against pi's real declarations:
@@ -392,12 +392,12 @@ package, and the radio is BlueZ over D-Bus, which this directory speaks itself
   UUID and offers `--name-prefix` if you want to narrow a noisy scan.
 - **Pairing.** LE Secure Connections uses a passkey the device shows; type it
   in the OS pairing prompt. Bonding is recommended — the pet re-pairs on
-  every boot otherwise. `/buddy forget` unpairs.
+  every boot otherwise. `/pippi forget` unpairs.
 - **Daily token counter counts output tokens only**, since that is what pi
   reports per assistant message.
-- **A chase cannot repair a pairing.** It asks whether the buddy is free, not
+- **A chase cannot repair a pairing.** It asks whether the pippi is free, not
   whether it will accept the bond. If the two sides no longer share one — the
-  device's bonds were cleared, or `/buddy forget` ran on either side — every
+  device's bonds were cleared, or `/pippi forget` ran on either side — every
   attempt fails exactly the way it did before this existed, and the give-up line
   points at Enter. Re-pair from the device's reset menu.
 - **Throughput is timed by the bridge, not the provider.** The pet's

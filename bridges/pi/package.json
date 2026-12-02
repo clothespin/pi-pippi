@@ -1,13 +1,13 @@
 {
-  "name": "pi-buddy-bridge",
+  "name": "pi-pippi-bridge",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "pi extension that drives an M5Stack desk-pet buddy over BLE",
+  "description": "pi extension that drives an M5Stack desk-pet pippi over BLE",
   "keywords": [
     "pi-package",
     "pi-extension",
-    "buddy",
+    "pippi",
     "m5stack",
     "ble"
   ],
