@@ -129,13 +129,17 @@ test("the bridge only repaints for a provider that changed", () => {
 });
 
 test("the roster the bridge sends matches the art the firmware holds", () => {
-  const source = readFileSync(new URL("../../../src/provider_badges.cpp", import.meta.url), "utf8");
-  const block = source.slice(
-    source.indexOf("PROVIDER_BADGE_IDS["),
-    source.indexOf("};", source.indexOf("PROVIDER_BADGE_IDS[")),
-  );
-  const ids = [...block.matchAll(/^\s{2}"([a-z0-9]+)",$/gm)].map((m) => m[1]);
-  assert.ok(ids.length > 0, "no ids parsed -- the generated file's shape changed");
+  // The firmware repo publishes provider_badges.json (tools/make_badges.py);
+  // this repo vendors the copy. Reading src/provider_badges.cpp across a repo
+  // boundary that no longer exists would read as a missing file, so the
+  // published roster is the seam: bumping the fixture is the firmware's
+  // PR, bumping PROVIDER_BADGE_KEYS is the matching bridge PR, and this
+  // test fails if the two lists ever disagree.
+  const fixture = JSON.parse(
+    readFileSync(new URL("fixtures/provider_badges.json", import.meta.url), "utf8"),
+  ) as { ids: string[] };
+  const ids = fixture.ids;
+  assert.ok(ids.length > 0, "no ids in the fixture -- the published file's shape changed");
   assert.deepEqual([...PROVIDER_BADGE_KEYS].sort(), [...ids].sort());
 
   // The wire field is a byte shorter than the device's, which is the terminator.

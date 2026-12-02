@@ -1,0 +1,20 @@
+{
+  "ids": [
+    "anthropic",
+    "deepseek",
+    "google",
+    "huggingface",
+    "lmstudio",
+    "meta",
+    "minimax",
+    "mistral",
+    "moonshot",
+    "ollama",
+    "openai",
+    "qwen",
+    "sglang",
+    "strata",
+    "vllm",
+    "xai"
+  ]
+}
