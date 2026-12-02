@@ -181,18 +181,21 @@ PY
       else
         bad "$env does not build"
       fi
-      # A capture build left in a shipping environment is a firmware that reads its own
-      # panel: 119 ms of SPI taken from the frame, and a serial port that will stream the
-      # screen to anyone who asks. It must not be shippable by accident.
+      # The readback ships in the same binary the gate just built, so every visual
+      # claim about a release can be photographed on the release itself. This asserts
+      # the hooks are PRESENT: their absence means capture.cpp went back behind
+      # -DBUDDY_CAPTURE, and the firmware under test would again be a different
+      # program from the one on the desk. (The [lamp] flip probe stays behind that
+      # flag — it is a log line, not a capability.)
       shots=$(strings ".pio/build/$env/firmware.bin" | grep -c '\[shot\]' || true)
-      if [[ $shots != 0 ]]; then
-        bad "$env firmware contains $shots capture hooks — readback belongs to -e m5stack-core2-capture"
+      if [[ $shots == 0 ]]; then
+        bad "$env firmware has no capture hooks — {\"cmd\":\"shot\"} belongs in the shipping build, see src/capture.h"
       fi
     done
     # An `&&` here would be a landmine: under `set -e` a failing test at the end of a
     # statement exits the script, so the one run that needed the summary printed would
     # have had no summary. An if statement fails loudly instead.
-    if [[ $fails -eq 0 ]]; then ok "neither shipping binary can read its own panel"; fi
+    if [[ $fails -eq 0 ]]; then ok "every shipping binary can be photographed"; fi
   else
     printf '\n\033[1mFirmware\033[0m\n  skipped (SKIP_PIO)\n'
   fi

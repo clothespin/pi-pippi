@@ -9,9 +9,10 @@ never been built, so this file only exists after the readback was measured: an
 a whole frame 118ms, PSRAM is a fine destination, and two reads of the same rows
 differ in zero pixels. See src/capture.h.
 
-Requires the debug build -- the capture is compiled out otherwise:
+The readback ships in the release build, so the frame you photograph is the frame
+you shipped -- no special environment:
 
-    pio run -e m5stack-core2-capture -t upload
+    pio run -e m5stack-core2 -t upload
     tools/shot.py --pattern --landmarks      # does the pipeline still tell the truth?
     tools/shot.py --out /tmp/shot.png        # the frame actually on the glass
 
@@ -222,8 +223,8 @@ def capture(log, timeout: float, quiet: bool = False, pattern: bool = False,
                 raise ShotError(body)
 
     if not begin:
-        raise ShotError("no [shot] begin: is this the capture build? "
-                        "pio run -e m5stack-core2-capture -t upload")
+        raise ShotError("no [shot] begin: is the device flashed? "
+                        "pio run -e m5stack-core2 -t upload")
     if not end:
         raise ShotError(f"frame ended early: {got} payload characters and no [shot] end")
 

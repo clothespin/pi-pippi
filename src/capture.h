@@ -1,11 +1,18 @@
 #pragma once
 
-// Reading the panel back over USB. Built only when BUDDY_CAPTURE is defined --
-// see the m5stack-core2-capture environment -- because it is a window into the
-// glass, not a feature of the pet, and it freezes the frame while it streams.
+// Reading the panel back over USB, on every build.
 //
-// Why this exists: everything visual about this project has been verified by
-// somebody looking at the desk, and one session recorded a screenshot feature
+// It used to hide behind -DBUDDY_CAPTURE, on the theory that a window into the
+// glass is not a feature of the pet. That made the firmware you test a different
+// binary from the firmware you ship -- the one thing this repo keeps getting burnt
+// by, since a claim about the release build can then never be measured on it. The
+// cost of shipping it is the code below and a command nobody sends unprompted; the
+// frame it freezes is frozen on request, not on a timer. The m5stack-core2-capture
+// environment is still there for the [lamp] flip probe in main.cpp, which is a
+// different kind of instrumentation and does stay out.
+//
+// Why this exists at all: everything visual about this project has been verified
+// by somebody looking at the desk, and one session recorded a screenshot feature
 // it never built. Measured on a Core2, on real glass, on 2026-12-02:
 //
 //   readRect returns this panel's pixels, correct down to an 8-pixel block
@@ -20,8 +27,6 @@
 // so it goes out run-length coded, which is why a home screen takes seconds
 // instead of the twenty that 153,600 raw bytes would.
 
-#ifdef BUDDY_CAPTURE
-
 // Read the whole panel and stream it to USB serial, framed so a reader can
 // pick it out of the log and notice if it lost a piece. Blocking: the caller
 // owns the loop for the length of the transfer, which is the point -- a frame
@@ -34,5 +39,3 @@
 // which is how the capture was checked against itself; tools/shot.py --verify-rows
 // asks for it and does the comparison.
 void captureStream(bool pattern = false, bool rows = false);
-
-#endif

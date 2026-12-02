@@ -1,12 +1,10 @@
-// Panel readback over USB serial. Compiled only with BUDDY_CAPTURE; see
-// capture.h for what was measured to make this worth writing.
+// Panel readback over USB serial, in every build; see capture.h for what was
+// measured to make this worth writing, and for why it no longer hides behind a flag.
 #include <Arduino.h>
 #include <M5Unified.h>
 #include <esp_heap_caps.h>
 #include <string.h>
 #include "capture.h"
-
-#ifdef BUDDY_CAPTURE
 
 // A 320x16 strip measured 7.9ms and a whole frame 118ms, so the read is not the
 // slow part; the port is.
@@ -203,5 +201,3 @@ void captureStream(bool pattern, bool rows) {
 
   free(buf);
 }
-
-#endif

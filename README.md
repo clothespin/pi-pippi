@@ -421,18 +421,18 @@ unanswered, and the silence in between means nothing is happening.
 
 ## Screenshots
 
-The panel is readable, so a screenshot needs no camera and no second protocol:
+The panel is readable, so a screenshot needs no camera and no second protocol, and
+the readback is in the firmware you ship — the same binary, so a claim about the
+release build is a claim you can photograph:
 
 ```
-pio run -e m5stack-core2-capture -t upload
+pio run -e m5stack-core2 -t upload
 tools/shot.py --out /tmp/shot.png
 ```
 
-`m5stack-core2-capture` is the Core2 build with `-DBUDDY_CAPTURE=1`; the two
-shipping environments contain none of it, which is deliberate. `tools/shot.py`
-opens the USB serial port, asks the pet for one frame, and writes a PNG — the whole
-320×240 readback takes 119 ms on the panel, and the frame reaches the host about 1.7 s
-later. The pixels go as fill and literal tokens on the same line the boot log uses, so
+`tools/shot.py` opens the USB serial port, asks the pet for one frame, and writes a
+PNG — the whole 320×240 readback takes 119 ms on the panel, and the frame reaches the
+host about 1.7 s later. The pixels go as fill and literal tokens on the same line the boot log uses, so
 the time follows the picture rather than the 150 KB a raw grab would cost, and a
 capture cannot corrupt anything else.
 
@@ -462,7 +462,7 @@ src/
   provider_badges.cpp — generated provider art (tools/make_badges.py)
   data.h         — wire protocol, JSON parse
   xfer.h         — folder push receiver
-  capture.cpp    — panel readback, built only with -DBUDDY_CAPTURE
+  capture.cpp    — panel readback, {"cmd":"shot"}, in every build
   stats.h        — NVS-backed stats, settings, owner, species choice
 characters/      — example GIF character packs
 tools/           — generators and converters
