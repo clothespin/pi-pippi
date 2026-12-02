@@ -343,7 +343,37 @@ function targetOf(input: Record<string, unknown>): string | undefined {
 }
 
 /** Tools worth considering at all; the rest run freely. */
-const GATEABLE = new Set(["bash", "write", "edit", "edit_file", "apply_patch", "str_replace_editor"]);
+const GATEABLE = new Set([
+  "bash",
+  "write",
+  "edit",
+  "edit_file",
+  "apply_patch",
+  "str_replace_editor",
+  // Two more ways to run a shell that the first version of this list did not know
+  // about. `process` is a shell (`command`), and `codemode` is JavaScript that can
+  // call the shell, so its source is scanned as text. Without them the gate was
+  // bypassable by reaching for the other tool: `process start` with
+  // `command: "sudo ..."` ran with no approval at all.
+  "process",
+  "codemode",
+]);
+
+/**
+ * Tools whose danger lives in a string, not in a path: the shell itself and the
+ * two fields that can carry one. Scanned by the same `DANGEROUS_BASH` patterns, so
+ * a call that would be allowed through `bash` is allowed here -- the list is the
+ * policy, and this only says which fields get read.
+ */
+const SHELL_BODIED: Record<string, string[]> = {
+  bash: ["command", "cmd"],
+  process: ["command"],
+  // A codemode script is not a shell command, so patterns match inside it as text:
+  // `tools.bash({ command: "sudo ..." })` contains the risk in plain sight. Reading
+  // it loosely over-gates on a script that merely mentions `sudo` in a comment, which
+  // is the acceptable direction for a deny-list whose alternative is silence.
+  codemode: ["code"],
+};
 
 const TOOL_LABELS: Record<string, string> = {
   bash: "Bash",
@@ -352,6 +382,8 @@ const TOOL_LABELS: Record<string, string> = {
   edit_file: "Edit",
   apply_patch: "Patch",
   str_replace_editor: "Edit",
+  process: "Process",
+  codemode: "Codemode",
 };
 
 function asString(value: unknown): string | undefined {
@@ -439,6 +471,21 @@ export function previewInput(toolName: string, input: Record<string, unknown>): 
     const shown = targets.slice(0, 2).join(", ");
     return targets.length > 2 ? `${shown} +${targets.length - 2} more` : shown;
   }
+  // A codemode script is a wall of JavaScript and the device has room for about forty
+  // characters. Lead with the line that carries the risk when there is one -- that is
+  // the line the human is being asked about -- and otherwise with the first line that
+  // does something.
+  const code = asString(input.code);
+  if (code) {
+    const lines = code
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const risky = lines.find((line) => DANGEROUS_BASH.some(({ pattern }) => pattern.test(line)));
+    const busy = lines.find((line) => !/^(?:\/\/|import\b|export\b)/.test(line));
+    const lead = risky ?? busy ?? lines[0];
+    if (lead) return lead.slice(0, 78);
+  }
   const json = JSON.stringify(input);
   return json === "{}" ? toolName : json.slice(0, 80);
 }
@@ -455,8 +502,12 @@ export function classifyToolCall(
 
   if (policy === "all") return { gate: true, tool, hint, risk: "approvals=all" };
 
-  if (toolName === "bash") {
-    const command = asString(input.command) ?? asString(input.cmd) ?? "";
+  // The shell and its two stand-ins: nothing here is dangerous by name, only by
+  // what was passed. An ordinary `bash`, `process start` or `codemode` call matches
+  // no pattern and runs without interrupting anybody.
+  const fields = SHELL_BODIED[toolName];
+  if (fields) {
+    const command = fields.map((f) => asString(input[f])).filter((v): v is string => !!v).join("\n");
     const root = resolve(options.cwd ?? process.cwd());
     for (const { pattern, risk, exempt } of DANGEROUS_BASH) {
       if (!pattern.test(command)) continue;

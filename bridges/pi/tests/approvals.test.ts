@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { test } from "node:test";
 
-import { classifyToolCall } from "../approvals.ts";
+import { classifyToolCall, previewInput } from "../approvals.ts";
 
 const CWD = join(sep, "work", "m5stack-desktop-buddy");
 
@@ -119,6 +119,45 @@ test("filename/file/spelled-other fields are all treated as targets", () => {
     const e = classifyToolCall("dangerous", "edit", { [key]: join(CWD, "..", "out.ts") }, { cwd: CWD });
     assert.equal(e.gate, true, `${key} → outside gates`);
   }
+});
+
+// The gate is a deny-list over arguments, so a tool name is not a permission
+// boundary: reaching for a different tool must not walk around it. `process` runs a
+// shell and `codemode` runs JavaScript that can call one, and the first version of
+// GATEABLE knew about neither -- `process start` with `command: "sudo ..."` ran with
+// no approval at all. Equally, neither may prompt on sight: an ordinary `pnpm dev`,
+// a `tools.process output`, a web search from codemode, all run.
+test("the shell's stand-ins are judged by their arguments", () => {
+  const call = (toolName: string, input: Record<string, unknown>) =>
+    classifyToolCall("dangerous", toolName, input, { cwd: CWD });
+
+  assert.equal(call("process", { action: "start", name: "dev", command: "pnpm dev" }).gate, false);
+  assert.equal(call("process", { action: "output", id: "proc_1" }).gate, false);
+  assert.equal(call("codemode", { code: "console.log(await describeTool('read'));" }).gate, false);
+
+  const escalation = call("process", { action: "start", command: "sudo -n true" });
+  assert.equal(escalation.gate, true, "a shell through `process` escaped the gate");
+  assert.equal(escalation.risk, "privilege escalation");
+  // The risk is in the script text: `tools.bash({ command: "sudo reboot" })` carries it
+  // in plain sight, and reading a script loosely is the safe direction for a deny-list.
+  const viaCode = call("codemode", { code: 'await tools.bash({ command: "reboot" });' });
+  assert.equal(viaCode.gate, true, "a shell through codemode escaped the gate");
+  assert.equal(viaCode.risk, "power state change");
+});
+
+test("a device prompt says what the risk was", () => {
+  // The hint is what the 320x240 panel shows; a wall of JSON is not answerable from it.
+  const risky = "await tools.process({ action: 'start', command: 'rm -rf /etc/thing' });";
+  const line = previewInput("codemode", { code: `// explain the plan\nimport x from "y";\n${risky}` });
+  assert.equal(line, risky, "the preview should lead with the line being asked about");
+  assert.equal(previewInput("process", { command: "pio run -e m5stack-core2" }), "pio run -e m5stack-core2");
+});
+
+test("approvals=all still gates a nameless shell", () => {
+  assert.equal(classifyToolCall("all", "process", { action: "list" }, { cwd: CWD }).gate, true);
+  assert.equal(classifyToolCall("all", "codemode", { code: "1 + 1" }, { cwd: CWD }).gate, true);
+  // And `off` means off: the human said they are not being asked about anything.
+  assert.equal(classifyToolCall("off", "process", { command: "sudo reboot" }, { cwd: CWD }).gate, false);
 });
 
 test("scratch roots are absolute and include the host tmpdir", () => {
