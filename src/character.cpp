@@ -44,6 +44,9 @@ static int         gifX = 0, gifY = 0, gifW = 0, gifH = 0;
 // No padding assumed in the source art.
 static const int   PEEK_TOP = 70;
 static bool        peekMode = false;
+// The ink box declared by the pack's manifest, in canvas pixels: -1/0 when it says
+// nothing, which characterBox() reads as "the whole canvas".
+static int         gAlignX = -1, gAlignW = 0;
 // Draw target — defaults to the sprite; characterRenderTo() retargets to
 // M5.Lcd for the landscape clock (both inherit LovyanGFX).
 static LovyanGFX*   _tgt = &spr;
@@ -52,11 +55,12 @@ static LovyanGFX*   _tgt = &spr;
 static void gifPlace() {
   int outW = peekMode ? gifW / 2 : gifW;
   int outH = peekMode ? gifH / 2 : gifH;
-  // Home: the pet is centred on the band's own axis, not the canvas's, because the
-  // provider's mark wears the right-hand column of it. Peek has no mark beside it --
-  // the pet is climbing into the info panel -- so it keeps its old centre.
-  gifX = peekMode ? (spr.width() - outW) / 2 : PET_CX - outW / 2;
-  gifY = peekMode ? (PEEK_TOP - outH) / 2 : (HOME_H - outH) / 2;
+  // Home: the pet is placed by its ink, because the provider's mark is positioned
+  // against that ink and the pair is centred as one (board.cpp). Peek has no mark
+  // beside it -- the pet is climbing into the info panel -- so it keeps its old centre.
+  gifX = peekMode ? (spr.width() - outW) / 2 : homePetX(characterBox());
+  gifY = peekMode ? (PEEK_TOP - outH) / 2
+                  : (PET_AT_TOP ? PET_TOP : (HOME_H - outH) / 2);
 }
 static uint32_t    nextFrameAt = 0;
 static uint32_t    animPauseUntil = 0;
@@ -210,6 +214,18 @@ bool characterInit(const char* name) {
   const char* mode = doc["mode"];
   textMode = (mode && strcmp(mode, "text") == 0);
 
+  // `align` is what tools/prep_character.py measured, not what the artist cropped:
+  // the median box of non-background pixels over every frame of the pack, so the
+  // layout can centre the picture rather than the rectangle it ships in. Logged on
+  // the way in because the placement line under it is only as honest as this one.
+  gAlignX = -1;
+  gAlignW = 0;
+  if (JsonObject align = doc["align"]) {
+    gAlignX = align["x"] | -1;
+    gAlignW = align["w"] | 0;
+    Serial.printf("[char] align x %d w %d\n", gAlignX, gAlignW);
+  }
+
   JsonObject states = doc["states"];
 
   if (textMode) {
@@ -259,6 +275,19 @@ bool characterInit(const char* name) {
 }
 
 bool characterLoaded() { return loaded; }
+
+ArtBox characterBox() {
+  // The canvas is this frame's, the box is the pack's: one crop is made for the whole
+  // pack precisely so the two can be compared across animations. A manifest edited by
+  // hand gets clamped to the canvas instead of believed -- a pet shoved off screen is
+  // harder to diagnose than one placed a few pixels out.
+  const int w = gifW > 0 ? gifW : PET_W;
+  int x = gAlignX, n = gAlignW;
+  if (x < 0 || x >= w) x = 0;
+  if (n <= 0) n = w;
+  if (x + n > w) n = w - x;
+  return { w, x, n };
+}
 
 const char* characterPath() { return loaded ? basePath : ""; }
 const Palette& characterPalette() { return pal; }

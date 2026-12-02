@@ -25,5 +25,9 @@
     "celebrate": "celebrate.gif",
     "dizzy": "dizzy.gif",
     "heart": "heart.gif"
+  },
+  "align": {
+    "x": 3,
+    "w": 93
   }
 }

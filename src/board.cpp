@@ -247,3 +247,32 @@ int boardGauge(M5Canvas& c, int x, int y, int value, int max,
   }
   return x + max * (CW + GAP);
 }
+
+// ────────────────────────── home layout ──────────────────────────
+// Both marks hang from PET_TOP and the pair is centred by its ink, so the margin
+// from the panel edge to the leftmost painted pixel of the pet comes out equal to
+// the margin from the rightmost painted pixel of the mark to the other edge -- up
+// to the one pixel integer division has to give somebody.
+//
+// The mark's ink is its tile: the rasterizer paints every pixel of it (tools/
+// make_badges.py puts the mark on an opaque field so a black logo survives a black
+// panel), so its ink width is BADGE_SIZE by construction. The pet's is whatever the
+// pack declared.
+//
+// The narrow panel keeps the old arrangement. Its pet is 96 of its 135 pixels, so a
+// 96 + 80 + 80 group cannot exist there, and the mark stays pinned to a corner where
+// it cannot overlap a pet that sits lower than the badge.
+static int inkWidth(const ArtBox& art) {
+  return art.inkW > 0 ? art.inkW : art.canvasW;
+}
+
+int homePetX(const ArtBox& art) {
+  if (!BOARD_HAS_TOUCH) return (W - art.canvasW) / 2;
+  const int margin = (W - inkWidth(art) - BADGE_GUTTER - BADGE_SIZE) / 2;
+  return margin - art.inkX;
+}
+
+int homeBadgeX(const ArtBox& art) {
+  if (!BOARD_HAS_TOUCH) return W - BADGE_PAD - BADGE_SIZE;
+  return homePetX(art) + art.inkX + inkWidth(art) + BADGE_GUTTER;
+}

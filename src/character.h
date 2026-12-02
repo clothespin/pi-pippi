@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <M5Unified.h>
+#include "board.h"   // ArtBox: the layout asks the art where its ink is
 
 struct Palette {
   uint16_t body, bg, text, textDim, ink;
@@ -28,6 +29,11 @@ void characterSetPeek(bool peek);
 void characterRenderTo(LovyanGFX* tgt, int cx, int cy);
 
 const Palette& characterPalette();
+
+// This frame's canvas and the ink box the pack declared inside it. A pack with no
+// `align` -- or one whose numbers cannot describe this canvas -- reports the canvas,
+// which is where the layout put such art before the field existed.
+ArtBox characterBox();
 
 // "/characters/<name>" of the loaded character, "" when none is. For things
 // that live inside a character pack alongside the GIFs (see sounds.cpp).

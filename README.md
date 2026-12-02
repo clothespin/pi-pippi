@@ -214,13 +214,22 @@ A character pack is a folder with `manifest.json` and 96px-wide GIFs:
     "celebrate": "celebrate.gif",
     "dizzy": "dizzy.gif",
     "heart": "heart.gif"
-  }
+  },
+  "align": { "x": 3, "w": 93 }
 }
 ```
 
 State values can be a single filename or an array. Arrays rotate: each
 loop-end advances to the next GIF, useful for an idle activity carousel so
 the home screen doesn't loop one clip forever.
+
+`align` is the box of non-background pixels the pack paints inside its 96px
+canvas, and it is what the home screen centres on — see
+[The provider mark](#the-provider-mark). It is optional; without it the
+canvas is the box. `tools/prep_character.py` measures and writes it, and
+`python3 tools/prep_character.py --align characters/<name>` adds it to a pack
+prepped before the field existed (then re-flash the pack, because the number
+lives on the device with the art).
 
 GIFs are 96px wide; height up to ~140px stays on a 135×240 portrait screen.
 Crop tight to the character — transparent margins waste screen and shrink
@@ -328,11 +337,22 @@ two boards read alike.
 
 ## The provider mark
 
-The home screen wears the mark of whoever is answering, in the corner of the band the
-pet sits in. On the 320px panel the pet gives up a column on the right for it — 56px,
-and the pet centres itself in what is left. On the 135px StampS3 there is no room for
-that trade, so a 24px mark goes in the corner of the band and the pet stays where it
-has always been.
+The home screen wears the mark of whoever is answering. On the 320px panel the pet and
+the mark hang from one line ten pixels down and are centred as a pair, split by a gutter
+of 80px; the mark is 80px too, which is the pet's own height, so the two read as a set
+rather than one decorating the other. On the 135px StampS3 there is no room for that
+trade — the pet is 96 of its 135 pixels — so a 24px mark goes in the corner of the band
+and the pet stays where it has always been.
+
+Centred as a pair means centred by **ink**, not by canvas. These GIFs have no
+transparency: index 0 is a colour that happens to match the panel, so the rectangle a
+frame ships in is not the shape the eye sees. The shipped pack paints columns 8 through
+88 of its 96, and centring the canvas left the group five pixels right of true, which
+read as a mistake even though every number was honoured. So the pack declares the box it
+paints (`align`, measured across every frame of every state) and the layout puts the
+pet's leftmost painted pixel as far from the left edge as the mark's rightmost is from
+the right. Measured on the panel: 39 and 40 pixels, the one pixel integer division has to
+give somebody. A pack without `align` is centred by its canvas, exactly as before.
 
 Sixteen providers ship a mark with the firmware, cut into 4-bit indexed tiles by
 [tools/make_badges.py](tools/make_badges.py) from the fetched originals recorded in

@@ -1295,9 +1295,10 @@ static void drawProviderBadge() {
   const Palette& p = characterPalette();
   const bool big = BOARD_HAS_TOUCH;
   const int size = big ? PROVIDER_BADGE_BIG : PROVIDER_BADGE_SMALL;
+  const int badgeX = homeBadgeX(characterBox());
 
   if (!tama.provider[0]) {
-    spr.fillRect(BADGE_X, BADGE_Y, size, size, p.bg);
+    spr.fillRect(badgeX, BADGE_Y, size, size, p.bg);
     return;
   }
 
@@ -1309,12 +1310,12 @@ static void drawProviderBadge() {
     // colour on every panel and every boot, and the hash is over the string as it
     // arrived, which is why the bridge clamps before sending.
     const uint16_t bg = providerBadgeColor(tama.provider);
-    spr.fillRect(BADGE_X, BADGE_Y, size, size, bg);
+    spr.fillRect(badgeX, BADGE_Y, size, size, bg);
     spr.setTextDatum(MC_DATUM);
     spr.setTextSize(size >= 48 ? 4 : 2);
     spr.setTextColor(0xFFFF, bg);
     char letter[2] = { providerBadgeInitial(tama.provider), 0 };
-    spr.drawString(letter, BADGE_X + size / 2, BADGE_Y + size / 2);
+    spr.drawString(letter, badgeX + size / 2, BADGE_Y + size / 2);
     spr.setTextDatum(TL_DATUM);
     return;
   }
@@ -1328,8 +1329,8 @@ static void drawProviderBadge() {
   for (int y = 0; y < size; y++) {
     for (int x = 0; x < size; x += 2) {
       const uint8_t byte = bits[(y * size + x) >> 1];
-      spr.drawPixel(BADGE_X + x, BADGE_Y + y, pal[(byte >> 4) & 0x0F]);
-      if (x + 1 < size) spr.drawPixel(BADGE_X + x + 1, BADGE_Y + y, pal[byte & 0x0F]);
+      spr.drawPixel(badgeX + x, BADGE_Y + y, pal[(byte >> 4) & 0x0F]);
+      if (x + 1 < size) spr.drawPixel(badgeX + x + 1, BADGE_Y + y, pal[byte & 0x0F]);
     }
   }
 }

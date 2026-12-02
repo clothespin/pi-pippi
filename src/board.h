@@ -115,22 +115,49 @@ static const int HUD_LH = 8;   // transcript row pitch: 6px glyphs + leading
 // right thing to give up.
 static const int HUD_ROWS = 32;
 
-// Home screen: the pet and the provider's mark share the band above the transcript,
-// and every number here comes off W so the layout is one decision rather than a
-// per-panel `if`. The wide panel has room for the two side by side, so the pet gives
-// up a right-hand column to the mark; the 135px panel has no such room and pins a
-// smaller mark to the corner of the band instead, with the pet where it has always
-// been. The sizes are the ones tools/make_badges.py rasterizes, taken from the
-// generated header so the art and the layout cannot drift apart by somebody editing
-// the wrong five.
+// Home screen: the pet and the provider's mark hang from one top edge and are
+// centred as a pair, split by a gutter wide enough that neither reads as the
+// other's decoration. The 135px panel cannot do that -- its pet is 96 of its 135
+// pixels -- so there the pet keeps its old place in the middle of the band and the
+// mark stays a small badge pinned to a corner, where it cannot overlap a pet that
+// now sits ten pixels lower than it used to.
+//
+// 80 is the pet's shape rather than its size: the shipped pack is 96x77, and a mark
+// that shares the pet's top edge and height reads as the same size even though its
+// width differs by a fifth. It is also an even number, which the 4-bit packing in
+// tools/make_badges.py depends on: a row is two pixels per byte, and an odd width
+// puts every second row half a byte out of step with the stream.
+static const int PET_TOP = 10;      // both marks start here on the wide panel
+static const int PET_W = 96;        // the shipped pack's canvas, for a frame not loaded yet
+static const int BADGE_GUTTER = 80;
+
 static const int BADGE_SIZE = BOARD_HAS_TOUCH ? PROVIDER_BADGE_BIG : PROVIDER_BADGE_SMALL;
 static const int BADGE_PAD  = 4;
-static const int BADGE_X = W - BADGE_PAD - BADGE_SIZE;
-static const int BADGE_Y = BADGE_PAD;
 
-// The pet's horizontal centre on the home screen, which is the whole of the
-// character's placement rule: the band minus the column the mark is wearing.
-static const int PET_CX = BOARD_HAS_TOUCH ? (W - BADGE_SIZE) / 2 : W / 2;
+// The art in a character pack is blitted whole -- these GIFs have no transparency,
+// index 0 is a colour that happens to match the panel -- so what the eye calls the
+// pet is the box inside the canvas that is not background. A pack declares that box
+// in its manifest (`align`, measured by tools/prep_character.py); one that predates
+// the field reports the canvas and is laid out exactly where it used to be.
+struct ArtBox {
+  int canvasW;   // the GIF's own width in panel pixels
+  int inkX;      // leftmost non-background column
+  int inkW;      // ... through rightmost, inclusive of both edges
+};
+
+// Where to blit the pet, and where to draw the mark, so that the ink of the pair is
+// centred: canvas-centred art sits five pixels right of ink-centred art on the
+// shipped pack, which is what "the left margin should equal the right margin, from
+// the edge of the screen to the leftmost coloured pixel" found. Both are functions
+// of one box because the gutter is ink-to-ink too -- the only gap the eye sees.
+int homePetX(const ArtBox& art);
+int homeBadgeX(const ArtBox& art);
+
+static const int BADGE_Y = BOARD_HAS_TOUCH ? PET_TOP : BADGE_PAD;
+
+// The narrow panel keeps the pet band-centred; see the block above for why the two
+// boards cannot agree on one rule.
+static const bool PET_AT_TOP = BOARD_HAS_TOUCH;
 
 // ──────────────────────────── power ────────────────────────────────────
 // Battery percentage from 0..100. On boards with a PMIC gauge that is the
