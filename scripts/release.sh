@@ -17,23 +17,32 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT=$PWD
 
+# The two boards this tree builds for, named once: the gate that builds them and the gate
+# that looks for capture hooks in their binaries have to agree on the names.
+SHIPPING_ENVS=${SHIPPING_ENVS:-m5stack-core2 m5stick-s3}
 SKIP_PIO=${SKIP_PIO:-0}
 if [[ ${CI:-} == "true" ]]; then SKIP_PIO=1; fi   # CI builds firmware in its own job
 
 fails=0
+# The log of whichever step complained, which is the only one worth naming at the end.
+# Listing every step's log turns a failure report into a search.
+FAIL_LOGS=()
 LOG=/dev/null
-_step_failed=0
-ok()   { printf '  ok    %s\n' "$1"; }
-bad()  { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); _step_failed=1; }
-# A failure has to explain itself where it happened. Everything a gate prints goes to
-# that step's own log, and only the step that failed gets shown -- a suite that ran
-# four hundred green tests before one gate complained should not spend its output
-# re-reading them at me. `step done` flushes the last one.
-step() {
-  if (( _step_failed )) && [[ $LOG != /dev/null && -s $LOG ]]; then
-    tail -25 "$LOG" | sed 's/^/          /'
+_step_logged=0
+ok()  { printf '  ok    %s\n' "$1"; }
+# A failure explains itself where it happened, in the output of the command that
+# caused it -- a gate that says "npm test" and points at a log path is a gate that
+# makes me run it again by hand. Once per step, because the second complaint from a
+# step is never the interesting one.
+bad() {
+  printf '  FAIL  %s\n' "$1"; fails=$((fails + 1))
+  if (( ! _step_logged )) && [[ $LOG != /dev/null && -s $LOG ]]; then
+    tail -25 "$LOG" | sed 's/^/        /'; _step_logged=1
+    FAIL_LOGS+=("$LOG")
   fi
-  _step_failed=0
+}
+step() {
+  _step_logged=0
   if [[ $1 != done ]]; then printf '\n\033[1m%s\033[0m\n' "$1"; fi
   LOG=$(mktemp "${TMPDIR:-/tmp}/buddy-release-XXXXXX"); KEEP_LOGS+=("$LOG")
 }
@@ -70,9 +79,14 @@ check() {
   LOG=$(mktemp); KEEP_LOGS=("$LOG")
 
   step "Tree"
-  if [[ -n $(git status --porcelain) ]]; then
+  # The session note stays out of the repository on purpose -- it is a briefing for
+  # whoever works here next, not something to install -- and a gate that fails on it
+  # is a gate that gets ignored, which is worse than one that is missing.
+  local dirty
+  dirty=$(git status --porcelain | grep -v '^?? HANDOFF\.md$' || true)
+  if [[ -n $dirty ]]; then
     bad "working tree is not clean — a release is built from a commit, not a moment"
-    git status --short | sed 's/^/          /'
+    echo "$dirty" | sed 's/^/        /'
   else
     ok "clean, on $(git rev-parse --abbrev-ref HEAD) at $(git rev-parse --short HEAD)"
   fi
@@ -146,23 +160,39 @@ PY
 
   if [[ $SKIP_PIO != 1 ]]; then
     step "Firmware"
-    run "pio run -e m5stack-core2 -e m5stick-s3"
-    if pio run -e m5stack-core2 -e m5stick-s3 >> "$LOG" 2>&1; then
-      grep -E '^m5(stack|ick)' "$LOG" | sed 's/^/  ok    /'
-      # A capture build left in a shipping environment is a firmware that reads its
-      # own panel: 119 ms of SPI stolen from the frame, and a serial port that will
-      # stream the screen to anyone who asks. It must not be shippable by accident.
-      local shots
-      for env in m5stack-core2 m5stick-s3; do
-        shots=$(strings ".pio/build/$env/firmware.bin" | grep -c '\[shot\]' || true)
-        if [[ $shots != 0 ]]; then
-          bad "$env firmware contains $shots capture hooks — readback belongs to -e m5stack-core2-capture"
+    # One build per board, each reported by name. The first version of this grepped the
+    # summary table for '^m5(stack|ick)', which matched only m5stack-core2 — "m5stick-s3"
+    # contains neither alternative — so the other board's result went unreported while the
+    # gate printed what looked like a table of both.
+    local env built flash shots
+    for env in $SHIPPING_ENVS; do
+      run "pio run -e $env"
+      if pio run -e "$env" >> "$LOG" 2>&1; then
+        built=$(awk -v e="$env" '$1 == e && $2 == "SUCCESS" { print $3 }' "$LOG" | tail -1)
+        # tail, not -m1: the log holds one Flash line per board built into it so far, and
+        # the one this line is about is the newest. Reading the first reported the Core2's
+        # figure beside the StampS3's name -- both boards at 76.8%, which was true of one.
+        flash=$(grep '^Flash:' "$LOG" | tail -1 | grep -oP '\d+\.\d+% \(used [0-9]+ bytes[^)]*\)' || true)
+        if [[ -z $built ]]; then
+          bad "$env finished without saying SUCCESS — its summary line is not what this gate reads"
+        else
+          ok "$env built in $built$( [[ -n $flash ]] && echo ", flash $flash" )"
         fi
-      done
-      ok "neither shipping binary can read its own panel"
-    else
-      bad "firmware build"
-    fi
+      else
+        bad "$env does not build"
+      fi
+      # A capture build left in a shipping environment is a firmware that reads its own
+      # panel: 119 ms of SPI taken from the frame, and a serial port that will stream the
+      # screen to anyone who asks. It must not be shippable by accident.
+      shots=$(strings ".pio/build/$env/firmware.bin" | grep -c '\[shot\]' || true)
+      if [[ $shots != 0 ]]; then
+        bad "$env firmware contains $shots capture hooks — readback belongs to -e m5stack-core2-capture"
+      fi
+    done
+    # An `&&` here would be a landmine: under `set -e` a failing test at the end of a
+    # statement exits the script, so the one run that needed the summary printed would
+    # have had no summary. An if statement fails loudly instead.
+    if [[ $fails -eq 0 ]]; then ok "neither shipping binary can read its own panel"; fi
   else
     printf '\n\033[1mFirmware\033[0m\n  skipped (SKIP_PIO)\n'
   fi
@@ -171,7 +201,9 @@ PY
   local secs=$(( $(date +%s) - t0 ))
   if (( fails )); then
     printf '\033[31m%d gate(s) failed\033[0m in %ss\n' "$fails" "$secs"
-    printf 'logs: %s\n' "${KEEP_LOGS[*]}"
+    if [[ ${#FAIL_LOGS[@]} -gt 0 ]]; then
+    printf 'logs: %s\n' "${FAIL_LOGS[*]}"
+  fi
     return 1
   fi
   rm -f "${KEEP_LOGS[@]}"
@@ -180,7 +212,8 @@ PY
 
 bump() {
   local part=$1
-  [[ -n $(git status --porcelain) ]] && die "working tree is not clean — bump nothing that is not committed"
+  [[ -n $(git status --porcelain | grep -v '^?? HANDOFF\.md$' || true) ]] \
+    && die "working tree is not clean — bump nothing that is not committed"
   local before after
   before=$(file_version bridge)
   after=$(node -e '
