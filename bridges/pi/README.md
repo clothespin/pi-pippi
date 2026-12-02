@@ -364,14 +364,19 @@ node dev-run.mjs --ble --target AA:BB:CC:DD:EE:FF --keep
 PI_BUDDY_WIRE_LOG=/tmp/wire.log node dev-run.mjs
 ```
 
-To type-check against pi's real declarations (they are provided by the host,
-not vendored):
+To type-check against pi's real declarations:
 
 ```bash
-npm install --no-save @earendil-works/pi-coding-agent typescript
-bunx tsc --noEmit --strict --target ES2022 --module nodenext \
+npm install
+npx tsc --noEmit --strict --target ES2022 --module nodenext \
   --moduleResolution nodenext --allowImportingTsExtensions index.ts
 ```
+
+The three `devDependencies` are build-time only: `pi-coding-agent` for the
+extension API's types, `typescript` for the check above, `@types/node` for
+`node --test`. Nothing here is imported at runtime -- pi provides the host
+package, and the radio is BlueZ over D-Bus, which this directory speaks itself
+(`bluez.ts`) -- so `npm install` is never needed to run the extension.
 
 ## Notes and known gaps
 

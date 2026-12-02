@@ -20,5 +20,9 @@
     "test": "node --import ./tests/sandbox_board.mjs --test tests/",
     "test:protocol": "node --test tests/protocol.test.ts"
   },
-  "//": "No dependencies on purpose: pi provides the host packages (@earendil-works/pi-coding-agent) and the radio is BlueZ over D-Bus, which this directory speaks itself (bluez.ts). Run `npm install --save-dev @earendil-works/pi-coding-agent typescript` if you want `tsc --noEmit`."
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
 }
