@@ -18,7 +18,7 @@ other agents can speak the same protocol — see
 bridge.
 
 > **Building your own device?** You don't need any of the firmware here.
-> See **[REFERENCE.md](REFERENCE.md)** for the wire protocol: Nordic UART
+> See **[REFERENCE.md](docs/REFERENCE.md)** for the wire protocol: Nordic UART
 > Service UUIDs, JSON schemas, and the folder push transport.
 
 The reference build is a desk pet that lives off agent activity. It sleeps
@@ -39,8 +39,7 @@ Two boards are supported, both via the Arduino framework and M5Unified:
 | **M5StickS3** | 135×240 portrait ST7789V2 | A, B | PM1 |
 | **M5Stack Core2** | 320×240 landscape ILI9341 + capacitive touch | A, B, C, touch | AXP192 / AXP2101 |
 
-Everything board-specific lives in [`src/board.h`](src/board.h) and
-[`src/board.cpp`](src/board.cpp): the `W`/`H` panel geometry, the `BOARD_*`
+Everything board-specific lives in `src/board.h` and `src/board.cpp` in `pippi-m5stack`: the `W`/`H` panel geometry, the `BOARD_*`
 capability flags, power/battery reading, the canvas allocation (the Core2's
 150 KB framebuffer goes to PSRAM) and the touch layer. The rest of the
 firmware is written against those, so adding a third board means adding a
@@ -65,9 +64,9 @@ pio run -e m5stack-core2 -t erase && pio run -e m5stack-core2 -t upload
 ```
 
 Both environments pin the same `espressif32` release (see the comments in
-[`platformio.ini`](platformio.ini)): `6.12.0`, whose Arduino core 2.0.17 is
+`platformio.ini` in `pippi-m5stack`): `6.12.0`, whose Arduino core 2.0.17 is
 the last one that still ships the classic BLE GATT API
-[`src/ble_bridge.cpp`](src/ble_bridge.cpp) speaks — the 3.x cores replaced it
+`src/ble_bridge.cpp` speaks — the 3.x cores replaced it
 with NimBLE. One platform version serves both boards, so switching
 environments reuses the same framework download rather than fetching a second
 one. The partition table is the framework's `no_ota.csv` (2 MB app, ~1.9 MB
@@ -284,7 +283,7 @@ cannot load: each event falls back to the tone that board used before sounds
 existed. A character is themed, never required.
 
 If a cue sounds too quiet, resist re-rendering the pack louder. The device applies
-a fixed master gain (`MASTER_VOLUME` in [src/sounds.cpp](src/sounds.cpp)) and
+a fixed master gain (`MASTER_VOLUME` in `src/sounds.cpp`) and
 M5Unified squares it, and squares the channel volume on top of that, so pushing
 samples toward full scale to compensate buys you clipping instead of level -- and
 the fallback tones, which share the amp, arrive shouting. Change the constant, in
@@ -311,7 +310,7 @@ chip check, so the tool refuses to guess which one is on the cable.
 | `heart`     | approved in under 5s        | floating hearts             |
 
 States are driven entirely by the agent-neutral heartbeat snapshot
-documented in [REFERENCE.md](REFERENCE.md) — any bridge that can produce
+documented in [REFERENCE.md](docs/REFERENCE.md) — any bridge that can produce
 one can drive the full behavior.
 
 The pet's stats page holds the numbers behind that face: mood, how full the
@@ -332,7 +331,7 @@ travels with the data. A prepaid key is drawn as money instead — what is left,
 what has gone — because that is the shape its provider reports and the only shape
 that would be true. Nothing is drawn when nothing is reported, which is the ordinary
 state of a session with no usage service, and is deliberately not the same appearance
-as an exhausted account. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
+as an exhausted account. Both come from `boardGauge()` in `src/board.cpp` so the
 two boards read alike.
 
 ## The provider mark
@@ -355,7 +354,7 @@ the right. Measured on the panel: 39 and 40 pixels, the one pixel integer divisi
 give somebody. A pack without `align` is centred by its canvas, exactly as before.
 
 Sixteen providers ship a mark with the firmware, cut into 4-bit indexed tiles by
-[tools/make_badges.py](tools/make_badges.py) from the fetched originals recorded in
+`tools/make_badges.py` in `pippi-m5stack` from the fetched originals recorded in
 [assets/logos/SOURCES.json](assets/logos/SOURCES.json). Each is drawn on an opaque tile
 the tool chose — white under a dark mark, black under a light one — because ollama
 ships black and huggingface ships yellow, and one shared background would have muted
@@ -452,29 +451,26 @@ sent by hand.
 ## Project layout
 
 ```
-src/
-  main.cpp       — loop, state machine, UI screens
-  board.h/.cpp   — per-board geometry, power, canvas, touch + hit-testing
-  pippi.cpp      — ASCII species dispatch + render helpers
-  buddies/       — one file per species, seven anim functions each
-  ble_bridge.cpp — Nordic UART service, line-buffered TX/RX
-  character.cpp  — GIF decode + render
-  provider_badges.cpp — generated provider art (tools/make_badges.py)
-  data.h         — wire protocol, JSON parse
-  xfer.h         — folder push receiver
-  capture.cpp    — panel readback, {"cmd":"shot"}, in every build
-  stats.h        — NVS-backed stats, settings, owner, species choice
-characters/      — example GIF character packs
-tools/           — generators and converters
-docs/            — images used by README
-bridges/pi/      — pi extension (TypeScript, incl. BlueZ over D-Bus)
+pippi-m5stack/          — the firmware repository (extracted by subtree split,
+                        so git blame still reaches back through the monorepo)
+  src/                — loop, boards, species, BLE bridge, GIF decode,
+                        provider art, wire protocol, readback, NVS stats
+  platformio.ini      — m5stack-core2, m5stick-s3, m5stack-core2-capture
+  assets/logos/       — provider originals + SOURCES.json provenance
+  tools/              — generators, converters, flashers, capture harness
+  REFERENCE.md        — the wire contract, owned where the parser lives
+
+this repository
+  bridges/pi/         — pi extension (TypeScript, incl. BlueZ over D-Bus)
+  characters/         — example GIF character packs (flashed onto the device)
+  docs/               — the vendored REFERENCE.md + images used by README
 ```
 
 ## Docs
 
-- [REFERENCE.md](REFERENCE.md) — BLE wire protocol (agent-neutral)
+- [REFERENCE.md](docs/REFERENCE.md) — BLE wire protocol (agent-neutral)
 - [BRIDGES.md](BRIDGES.md) — supported bridges + how to add one
-- [HARDWARE_ROADMAP.md](HARDWARE_ROADMAP.md) — unused M5StickS3 board
+- `HARDWARE_ROADMAP.md` in `pippi-m5stack` — unused M5StickS3 board
   capabilities and proposed features
 - [CONTRIBUTING.md](CONTRIBUTING.md) — how this repo takes (or doesn't
   take) contributions

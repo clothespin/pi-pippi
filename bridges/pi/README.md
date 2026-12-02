@@ -5,7 +5,7 @@ session to an M5Stack desk pet over Bluetooth Low Energy, and turns the
 pet's **A** / **B** buttons into approve / deny for risky tool calls.
 
 It speaks the agent-neutral protocol in
-[REFERENCE.md](../../REFERENCE.md), so the firmware needs no changes — this
+[REFERENCE.md](../../docs/REFERENCE.md), so the firmware needs no changes — this
 is the "pi" row in [BRIDGES.md](../../BRIDGES.md).
 
 ```

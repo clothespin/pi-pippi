@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# The release gate for the desk pippi, and the only thing allowed to bump its
+# The release gate for the pi bridge, and the only thing allowed to bump its
 # version.
 #
 #   scripts/release.sh                      same as --check
@@ -13,15 +13,14 @@
 # one says so, because a gate nobody remembers why it exists is a gate somebody
 # deletes. It builds nothing new and uploads nothing: putting a build on a panel is
 # a human decision, since a bad build on a desk pet makes no sound.
+#
+# The firmware's gate lives in the pippi-m5stack repository. The version equality
+# that once bound the two is gone with the split: each repo tags on its own
+# cadence, and the wire contract (REFERENCE.md, owned there) states the
+# compatibility handshake this bridge implements instead.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT=$PWD
-
-# The two boards this tree builds for, named once: the gate that builds them and the gate
-# that looks for capture hooks in their binaries have to agree on the names.
-SHIPPING_ENVS=${SHIPPING_ENVS:-m5stack-core2 m5stick-s3}
-SKIP_PIO=${SKIP_PIO:-0}
-if [[ ${CI:-} == "true" ]]; then SKIP_PIO=1; fi   # CI builds firmware in its own job
 
 fails=0
 # The log of whichever step complained, which is the only one worth naming at the end.
@@ -44,28 +43,13 @@ bad() {
 step() {
   _step_logged=0
   if [[ $1 != done ]]; then printf '\n\033[1m%s\033[0m\n' "$1"; fi
-  LOG=$(mktemp "${TMPDIR:-/tmp}/pippi-release-XXXXXX"); KEEP_LOGS+=("$LOG")
+  LOG=$(mktemp "${TMPDIR:-/tmp}/pippi-bridge-release-XXXXXX"); KEEP_LOGS+=("$LOG")
 }
 run()  { printf '$ %s\n' "$*" >> "$LOG"; }
 
 die() { printf '\033[31m%s\033[0m\n' "$1" >&2; exit 1; }
 
-# The version lives in two files, one per artifact, because the firmware and the
-# bridge are installed by different hands onto different machines. It is still one
-# release: a panel and a bridge that believe they are different versions is the pair
-# of bug reports that eats a week.
-file_version() {
-  case $1 in
-    firmware) sed -n 's/.*define PIPPI_VERSION "\(.*\)".*/\1/p' src/version.h ;;
-    bridge)   node -p "require('./bridges/pi/package.json').version" ;;
-  esac
-}
-
-# Every key the firmware parses off the wire, and every field the reference
-# documents. Both directions matter: an undocumented field is a promise the docs
-# cannot keep, and a documented one the parser dropped is a bridge still sending it.
-wire_docs()  { awk '/^\| Field/{f=1;next} f && !/^\|/{exit} f' REFERENCE.md | grep -oP '^\| `\K[a-z_]+' | sort -u; }
-wire_parse() { grep -oP 'doc\["\K[a-z_]+' src/data.h | sort -u; }
+file_version() { node -p "require('./bridges/pi/package.json').version"; }
 
 # The TypeScript baseline: the errors that exist today, so that any new one fails
 # and any fixed one makes this script say so. Not a way to make the check pass --
@@ -91,20 +75,21 @@ check() {
     ok "clean, on $(git rev-parse --abbrev-ref HEAD) at $(git rev-parse --short HEAD)"
   fi
 
-  local fv bv
-  fv=$(file_version firmware); bv=$(file_version bridge)
-  if [[ $fv == "$bv" ]]; then ok "one version: $fv"
-  else bad "src/version.h says $fv, bridges/pi/package.json says $bv"; fi
+  local bv; bv=$(file_version)
 
-  step "Wire"
-  local missing stale
-  missing=$(comm -13 <(wire_docs) <(wire_parse))
-  stale=$(comm -23 <(wire_docs) <(wire_parse))
-  if [[ -z $missing && -z $stale ]]; then
-    ok "$(wire_docs | wc -l | tr -d ' ') fields documented, and every one of them parsed"
+  step "Vendored"
+  # docs/REFERENCE.md is a copy of the contract owned by pippi-m5stack, where
+  # the parser lives and the Wire gate checks it field-by-field. This gate
+  # catches the drift that is visible from here: someone editing the vendored
+  # copy in place, pretending this repo owns the protocol. Re-vendor by copying
+  # the firmware's file and recording its hash together, in one commit.
+  local want got
+  want=$(cat docs/REFERENCE.sha256)
+  got=$(sha256sum docs/REFERENCE.md | cut -d' ' -f1)
+  if [[ $want == "$got" ]]; then
+    ok "docs/REFERENCE.md matches docs/REFERENCE.sha256"
   else
-    [[ -n $missing ]] && { bad "parsed by the firmware, absent from REFERENCE.md: $(echo $missing | tr '\n' ' ')"; }
-    [[ -n $stale   ]] && { bad "documented, no longer parsed: $(echo $stale | tr '\n' ' ')"; }
+    bad "the vendored wire contract was edited here — it is owned by pippi-m5stack; re-vendor, do not patch"
   fi
 
   step "Bridge"
@@ -125,14 +110,6 @@ check() {
   else
     bad "types moved off the baseline"
     diff <(echo "$TSC_BASELINE") <(echo "$tsc") | sed 's/^/          /' || true
-  fi
-
-  step "Art"
-  run "make_badges.py --verify"
-  if python3 tools/make_badges.py --verify >> "$LOG" 2>&1; then
-    ok "$(tail -1 "$LOG" | sed 's/^ *//')"
-  else
-    bad "provider art in src/provider_badges.cpp does not match what the tool builds"
   fi
 
   step "Character packs"
@@ -158,48 +135,6 @@ PY
   done
   (( bad_pack )) || ok "$(ls -d characters/*/ | wc -l | tr -d ' ') packs under the cap, each declaring the box it paints"
 
-  if [[ $SKIP_PIO != 1 ]]; then
-    step "Firmware"
-    # One build per board, each reported by name. The first version of this grepped the
-    # summary table for '^m5(stack|ick)', which matched only m5stack-core2 — "m5stick-s3"
-    # contains neither alternative — so the other board's result went unreported while the
-    # gate printed what looked like a table of both.
-    local env built flash shots
-    for env in $SHIPPING_ENVS; do
-      run "pio run -e $env"
-      if pio run -e "$env" >> "$LOG" 2>&1; then
-        built=$(awk -v e="$env" '$1 == e && $2 == "SUCCESS" { print $3 }' "$LOG" | tail -1)
-        # tail, not -m1: the log holds one Flash line per board built into it so far, and
-        # the one this line is about is the newest. Reading the first reported the Core2's
-        # figure beside the StampS3's name -- both boards at 76.8%, which was true of one.
-        flash=$(grep '^Flash:' "$LOG" | tail -1 | grep -oP '\d+\.\d+% \(used [0-9]+ bytes[^)]*\)' || true)
-        if [[ -z $built ]]; then
-          bad "$env finished without saying SUCCESS — its summary line is not what this gate reads"
-        else
-          ok "$env built in $built$( [[ -n $flash ]] && echo ", flash $flash" )"
-        fi
-      else
-        bad "$env does not build"
-      fi
-      # The readback ships in the same binary the gate just built, so every visual
-      # claim about a release can be photographed on the release itself. This asserts
-      # the hooks are PRESENT: their absence means capture.cpp went back behind
-      # -DPIPPI_CAPTURE, and the firmware under test would again be a different
-      # program from the one on the desk. (The [lamp] flip probe stays behind that
-      # flag — it is a log line, not a capability.)
-      shots=$(strings ".pio/build/$env/firmware.bin" | grep -c '\[shot\]' || true)
-      if [[ $shots == 0 ]]; then
-        bad "$env firmware has no capture hooks — {\"cmd\":\"shot\"} belongs in the shipping build, see src/capture.h"
-      fi
-    done
-    # An `&&` here would be a landmine: under `set -e` a failing test at the end of a
-    # statement exits the script, so the one run that needed the summary printed would
-    # have had no summary. An if statement fails loudly instead.
-    if [[ $fails -eq 0 ]]; then ok "every shipping binary can be photographed"; fi
-  else
-    printf '\n\033[1mFirmware\033[0m\n  skipped (SKIP_PIO)\n'
-  fi
-
   step done
   local secs=$(( $(date +%s) - t0 ))
   if (( fails )); then
@@ -210,7 +145,7 @@ PY
     return 1
   fi
   rm -f "${KEEP_LOGS[@]}"
-  printf 'ok  every gate. %s is releasable (%ss)\n' "$fv" "$secs"
+  printf 'ok  every gate. %s is releasable (%ss)\n' "$bv" "$secs"
 }
 
 bump() {
@@ -218,38 +153,32 @@ bump() {
   [[ -n $(git status --porcelain | grep -v '^?? HANDOFF\.md$' || true) ]] \
     && die "working tree is not clean — bump nothing that is not committed"
   local before after
-  before=$(file_version bridge)
+  before=$(file_version)
   after=$(node -e '
     const [maj, min, pat] = process.argv[1].split(".").map(Number);
     const p = process.argv[2];
     console.log([p=="major"?maj+1:maj, p=="major"||p=="minor"?0:min, p=="patch"||p=="major"?0:pat+1].join("."));
   ' "$before" "$part") || die "usage: --bump patch|minor|major"
 
-  # Both files, or neither: sed on the one line that holds the firmware's stamp, and
-  # node on the JSON so its formatting survives.
-  sed -i "s/^#define PIPPI_VERSION \".*\"/#define PIPPI_VERSION \"$after\"/" src/version.h
   ( cd bridges/pi && npm version "$part" --no-git-tag-version --allow-same-version=false >/dev/null ) \
-    || { sed -i "s/^#define PIPPI_VERSION \".*\"/#define PIPPI_VERSION \"$before\"/" src/version.h; die "npm version failed; firmware stamp restored to $before"; }
+    || die "npm version failed"
 
   echo "version $before -> $after, checking before committing..."
   if ! check; then
-    sed -i "s/^#define PIPPI_VERSION \".*\"/#define PIPPI_VERSION \"$before\"/" src/version.h
     ( cd bridges/pi && npm version "$before" --no-git-tag-version --allow-same-version=true >/dev/null )
-    die "release $after did not pass its own gate; both versions rolled back to $before"
+    die "release $after did not pass its own gate; version rolled back to $before"
   fi
 
-  git add src/version.h bridges/pi/package.json
+  git add bridges/pi/package.json
   git commit -q -m "chore(release): v$after
 
-Two files, one version: src/version.h is what the panel prints on its boot line
-and bridges/pi/package.json is what the bridge installs as. Bumped together, because a
-desk pippi and a bridge that each believe a different release number is a bug report
-nobody can reproduce."
+The bridge installs as this version; the firmware stamps its own in
+pippi-m5stack, on its own cadence, and REFERENCE.md's Compatibility section
+is where the two agree on a floor instead of an equality."
   git tag "v$after"
   echo
-  echo "committed and tagged v$after. Nothing was pushed, and nothing was flashed."
+  echo "committed and tagged v$after. Nothing was pushed."
   echo "  git push && git push --tags"
-  echo "  pio run -e m5stack-core2 -t upload    # a panel is upgraded by hand, on a desk"
 }
 
 case ${1:---check} in

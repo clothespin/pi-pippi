@@ -3,7 +3,7 @@
 `pi-pippi` is bridge-agnostic — the firmware just reads a
 generic heartbeat/prompt/turn JSON feed over BLE Nordic UART. A "bridge"
 is any program that translates a coding agent's activity into that feed.
-See [REFERENCE.md](REFERENCE.md) for the wire protocol.
+See [REFERENCE.md](docs/REFERENCE.md) for the wire protocol.
 
 This file tracks which bridges exist, what shape they take (first-party
 desktop app, community CLI, user-hosted daemon…), and how far along each
@@ -58,13 +58,13 @@ A richer bridge additionally:
   character packs.
 - Supports the `name` / `owner` / `unpair` commands.
 
-See [REFERENCE.md](REFERENCE.md) for field-level details.
+See [REFERENCE.md](docs/REFERENCE.md) for field-level details.
 
 ## Writing a new bridge
 
 The path of least resistance:
 
-1. Read [REFERENCE.md](REFERENCE.md) end-to-end.
+1. Read [REFERENCE.md](docs/REFERENCE.md) end-to-end.
 2. Build the smallest thing that can emit a keepalive snapshot — on
    macOS, `IOBluetooth` or `CoreBluetooth`; on Linux, BlueZ over D-Bus or
    via `bleak`; on Node, `@abandonware/noble`. A ~200-line
