@@ -29,6 +29,7 @@ from pathlib import Path
 
 PREFIX = "[shot] "
 ROWS_PREFIX = "[rows] "
+CAPTURE_TRIES = 2     # extra reads after a truncated frame; see the retry in main()
 
 # What drawTestPattern() in src/capture.cpp puts on the glass, and where. These are
 # the check that the whole chain -- panel, read, run-length code, serial, decode,
@@ -300,9 +301,24 @@ def main(argv: list[str]) -> int:
     pattern = args.pattern or args.landmarks
     t0 = time.time()
     log = open_port(args.port)
+    tries = 0
     try:
-        w, h, px, meta = capture(log, args.timeout, quiet=args.ascii, pattern=pattern,
-                                 dev_rows=args.verify_rows, snapshot=args.snapshot)
+        while True:
+            try:
+                w, h, px, meta = capture(log, args.timeout, quiet=args.ascii, pattern=pattern,
+                                         dev_rows=args.verify_rows, snapshot=args.snapshot)
+                break
+            except ShotError as e:
+                # Measured: while a frame is streaming, another task prints on the same
+                # line (`[char] idle_0.gif: 96x77 …` lands in the middle of a `[shot] d`
+                # payload), which cuts characters out of the frame. The sum catches it
+                # every time, so the honest response is to read the panel again rather
+                # than to deliver a frame known to be wrong -- but say so, because a
+                # run that always retries is a different problem than one that did once.
+                tries += 1
+                if tries > CAPTURE_TRIES:
+                    raise
+                print(f"frame {tries} was truncated ({e}); reading again", file=sys.stderr)
     finally:
         try:
             deadline = time.time() + 0.25
