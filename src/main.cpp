@@ -121,6 +121,10 @@ static void wake() {
   if (dimmed) { applyBrightness(); dimmed = false; }
 }
 bool     responseSent = false;
+// Which answer was sent, so the pane can say which. The buttons are gone by then
+// and only the bridge's next snapshot clears the pane, so the one word that is
+// still news to the thumb is what it just did.
+bool     responseDeny = false;
 
 // The two breathing rates of the status LED. The period itself is the message:
 // n while the model reads its prompt, 2n while it writes the answer, so the two
@@ -907,10 +911,18 @@ static void drawApproval() {
   spr.setTextSize(1);
   spr.setTextColor(p.textDim, p.bg);
   spr.setCursor(4, H - AREA + 4);
-  uint32_t waited = (millis() - promptArrivedMs) / 1000;
   char head[24];
-  snprintf(head, sizeof(head), "approve? %lus", (unsigned long)waited);
-  if (waited >= 10) spr.setTextColor(HOT, p.bg);
+  if (responseSent) {
+    // Answered. The clock stops here on purpose: a timer still counting up under
+    // a question that has been answered -- and going red past ten seconds -- reads
+    // as a request still waiting, which is the opposite of what just happened. The
+    // wait this line could be reporting is now the bridge's, not yours.
+    snprintf(head, sizeof(head), "%s", responseDeny ? "denied" : "approved");
+  } else {
+    uint32_t waited = (millis() - promptArrivedMs) / 1000;
+    snprintf(head, sizeof(head), "approve? %lus", (unsigned long)waited);
+    if (waited >= 10) spr.setTextColor(HOT, p.bg);
+  }
   spr.print(head);
 
   // Which pi session is asking, right-aligned on the same line: several windows
@@ -951,9 +963,11 @@ static void drawApproval() {
   }
 
   if (responseSent) {
+    // The outcome is in the header now; this line only notes that the pane is
+    // waiting on the bridge, which is the part the user cannot see from here.
     spr.setTextColor(p.textDim, p.bg);
     spr.setCursor(4, H - 12);
-    spr.print("sent...");
+    spr.print("waiting on pi...");
   } else if (BOARD_HAS_TOUCH) {
     // Real buttons on a touch panel: two half-width targets you cannot miss
     // with a thumb, instead of "A" and "B" hints for buttons that are on the
@@ -1345,6 +1359,7 @@ static void approvePrompt() {
   snprintf(cmd, sizeof(cmd), "{\"cmd\":\"permission\",\"id\":\"%s\",\"decision\":\"once\"}", tama.promptId);
   sendCmd(cmd);
   responseSent = true;
+  responseDeny = false;
   uint32_t tookS = (millis() - promptArrivedMs) / 1000;
   statsOnApproval(tookS);
   playSound(Snd::Approve);
@@ -1356,6 +1371,7 @@ static void denyPrompt() {
   snprintf(cmd, sizeof(cmd), "{\"cmd\":\"permission\",\"id\":\"%s\",\"decision\":\"deny\"}", tama.promptId);
   sendCmd(cmd);
   responseSent = true;
+  responseDeny = true;
   statsOnDenial();
   playSound(Snd::Deny);
 }
@@ -1597,6 +1613,7 @@ void loop() {
     strncpy(lastPromptId, tama.promptId, sizeof(lastPromptId)-1);
     lastPromptId[sizeof(lastPromptId)-1] = 0;
     responseSent = false;
+    responseDeny = false;
     if (tama.promptId[0]) {
       promptArrivedMs = millis();
       wake();
