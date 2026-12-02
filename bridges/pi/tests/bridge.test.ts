@@ -166,10 +166,14 @@ test("aborted runs are not a celebration", async () => {
 test("transcript entries are newest-first and capped", () => {
   const { bridge, start } = makeBridge();
   return start().then(async () => {
-    for (let i = 0; i < 16; i++) bridge.noteToolStart(`id${i}`, "bash", `echo ${i}`);
+    // Four deeper than the pane, so the boundary is not a coincidence of one depth:
+    // whatever the cap, exactly the four oldest have to be the ones gone. Written as
+    // a constant 16 it silently tested nothing once the pane went past twelve.
+    const pushed = MAX_ENTRIES + 4;
+    for (let i = 0; i < pushed; i++) bridge.noteToolStart(`id${i}`, "bash", `echo ${i}`);
     const snapshot = bridge.buildSnapshot();
     assert.equal(snapshot.entries.length, MAX_ENTRIES);
-    assert.match(snapshot.entries[0], /bash echo 15/);
+    assert.match(snapshot.entries[0], new RegExp(`bash echo ${pushed - 1}\\b`));
     assert.match(snapshot.entries[MAX_ENTRIES - 1], /bash echo/);
     assert.doesNotMatch(snapshot.entries.join("|"), /echo 3\b/, "the oldest lines are the ones dropped");
     await bridge.stop();

@@ -106,7 +106,7 @@ keepalive every 10 seconds:
 | `waiting`      | Sessions blocked on a permission prompt                                           |
 | `completed`    | A session finished. Drives the celebrate animation; defaults to false, so send it again to keep celebrating — a completion is an event, not a state |
 | `msg`          | One-line summary suitable for a small display                                     |
-| `entries`      | Transcript lines, **newest first**, at most `TamaState::TRANSCRIPT_MAX` (12) of them, each 91 bytes; the bridge tail-drops the oldest to fit the line budget, so the pane never loses the news |
+| `entries`      | Transcript lines, **newest first**, at most `TamaState::TRANSCRIPT_MAX` (14) of them, each 91 bytes — the same depth as the pane, `TRANSCRIPT_ROWS` in `src/board.h`. The bridge tail-drops the oldest to fit the line budget, so the pane never loses the news |
 | `tokens`       | Cumulative output tokens since the bridge started                                 |
 | `tokens_today` | Output tokens since local midnight (persisted, survives restart)                  |
 | `ctx`          | Optional. Context window in use, 0-100. Omitted when unknown — see below          |

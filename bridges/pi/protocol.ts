@@ -35,7 +35,14 @@ export const MAX_LINE_BYTES = 1000;
 export const MAX_TURN_BYTES = 4096;
 
 export const MAX_MSG_BYTES = 23;
-export const MAX_ENTRIES = 12;
+/**
+ * The pane's depth: TRANSCRIPT_ROWS in board.h says how many lines the panel shows,
+ * and this says how many the bridge is willing to send. They are the same number by
+ * construction -- sending more would only mean the device drops them on the floor --
+ * and fourteen of them still fit the line budget with ordinary entries, which is
+ * what "a full pane of ordinary entries reaches the device whole" measures.
+ */
+export const MAX_ENTRIES = 14;
 export const MAX_ENTRY_BYTES = 91;
 export const MAX_PROMPT_ID_BYTES = 39;
 export const MAX_PROMPT_TOOL_BYTES = 19;

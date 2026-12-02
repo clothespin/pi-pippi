@@ -101,13 +101,27 @@ static const int MENU_ROW_H = BOARD_HAS_TOUCH ? 16 : 14;
 static const int TEXT_COLS = BOARD_HAS_TOUCH ? 49 : 21;
 static const int TEXT_ROW_W = TEXT_COLS + 3;
 
-// The band the pet is centered in on the home screen -- the whole of the panel's
-// upper part, and the one number the pet's placement and the transcript under it
-// have to agree on (character.cpp centers the art in it; drawHUD() takes what is
-// left below it). Both supported panels are 240 tall, so the transcript gets 100px
-// and, at the row pitch below, twelve lines rather than the three it used to claim.
+// The band the pet is centered in on the home screen: the whole of the panel's
+// upper part, and the number character.cpp centers the art in. It used to decide
+// the transcript as well -- "take what is left below me" -- which is how the pane
+// ended up twelve lines deep with a strip of bare panel between the art and its
+// news. The pane now declares its own size, and HOME_H is only the pet's business.
 static const int HOME_H = 140;
 static const int HUD_LH = 8;   // transcript row pitch: 6px glyphs + leading
+// Transcript lines on screen at once. Both panels are 240 tall and the pane hugs
+// the bottom edge, so the pane is 14*8 + 4 = 116px and starts at y=124 -- 34px
+// under the art on the wide panel, where the pet and its mark hang from y=10 and
+// end at 87 and 90, and 16px under the art on the 135px panel, where the pet is
+// centered in the band above and ends at 108. That clearance is the whole limit on
+// this number: art taller than 108px would touch the pane's first line on the
+// narrow panel, so a taller pack has to move the pane, not hope.
+static const int TRANSCRIPT_ROWS = 14;
+// The pane's own geometry, so anything that has to clear what the transcript drew
+// (the approval dialog) can do it from one definition instead of a second magic
+// number that drifts the way `HOME_H` nearly did.
+static const int TRANSCRIPT_PAD = 4;
+static const int TRANSCRIPT_H = TRANSCRIPT_ROWS * HUD_LH + TRANSCRIPT_PAD;
+static const int TRANSCRIPT_TOP = H - TRANSCRIPT_H;
 // Display rows the transcript is wrapped into -- not the lines stored, which is
 // TamaState::TRANSCRIPT_MAX: one line becomes up to five rows on the 21-glyph
 // panel. It only has to be comfortably more than the panel shows at a time, so

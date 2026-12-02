@@ -80,7 +80,7 @@ struct TamaState {
   // The name is spelled out because a short one is not available: `LINE_MAX` is a
   // numeric macro somewhere in the Arduino/M5 include closure, so declaring it here
   // reads as `static const uint8_t 40 = 12;` to the compiler.
-  static const uint8_t TRANSCRIPT_MAX = 12;
+  static const uint8_t TRANSCRIPT_MAX = 14;
   char     lines[TRANSCRIPT_MAX][92];
   uint8_t  nLines;
   uint16_t lineGen;          // bumps when lines change — lets UI reset scroll

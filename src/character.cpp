@@ -40,7 +40,9 @@ static File        gifFile;
 static int         gifX = 0, gifY = 0, gifW = 0, gifH = 0;
 // Peek mode pins the GIF bottom to the info-panel top (y=70) so the pet
 // sits on the panel edge regardless of canvas height. Home mode centers
-// in HOME_H, which is also the line the transcript under it starts at.
+// in HOME_H. The transcript no longer starts there: it is TRANSCRIPT_ROWS
+// tall from the bottom of the screen (board.h), so the two are only kept
+// apart by the art's own height, not by HOME_H.
 // No padding assumed in the source art.
 static const int   PEEK_TOP = 70;
 static bool        peekMode = false;

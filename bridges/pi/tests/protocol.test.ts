@@ -228,7 +228,7 @@ test("a tag cannot push a snapshot past the device line budget", () => {
 
 test("a full pane of ordinary entries reaches the device whole", () => {
   // The point of raising the entry count is scrollback in the pane, which only
-  // happens if twelve lines actually arrive. Entries are `HH:MM ` plus the tool and
+  // happens if a full pane actually arrives. Entries are `HH:MM ` plus the tool and
   // its argument, which is what this measures: nothing arrives clipped, and the
   // count is not quietly reduced to fit by the encoder.
   const entries = Array.from({ length: MAX_ENTRIES }, (_, i) => `14:0${i} bash ls -la src/${"ab".repeat(6)}`);

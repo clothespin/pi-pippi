@@ -907,7 +907,12 @@ static uint8_t wrapInto(const char* in, char out[][TEXT_ROW_W], uint8_t maxRows,
 static void drawApproval() {
   const Palette& p = characterPalette();
   const int AREA = 78;
-  spr.fillRect(0, H - AREA, W, AREA, p.bg);
+  // The dialog is 78px tall but the transcript pane above it is taller, and nothing
+  // else ever repaints that strip -- so clearing only the dialog's own box leaves
+  // the top of the last history frame hanging over the question. Clear from the
+  // higher of the two tops.
+  const int CLEAR_TOP = TRANSCRIPT_TOP < (H - AREA) ? TRANSCRIPT_TOP : (H - AREA);
+  spr.fillRect(0, CLEAR_TOP, W, H - CLEAR_TOP, p.bg);
   spr.drawFastHLine(0, H - AREA, W, p.textDim);
 
   spr.setTextSize(1);
@@ -1443,15 +1448,16 @@ void drawHUD() {
   if (tama.promptId[0]) { drawApproval(); return; }
 
   const Palette& p = characterPalette();
-  // The pet lives in the upper HOME_H and nothing else is drawn under it, so the
-  // transcript takes the rest of the panel -- twelve rows on either supported
-  // board -- instead of the three it used to claim, with a black band between the
-  // pet and its own news. WIDTH is the wrap width in 6px glyphs, so the wide panel
-  // reads twice the transcript per line.
-  const int PAD = 4, LH = HUD_LH, WIDTH = TEXT_COLS;
-  const int SHOW = (H - HOME_H - PAD) / LH;
-  const int AREA = SHOW * LH + PAD;
-  spr.fillRect(0, H - AREA, W, AREA, p.bg);
+  // The transcript owns its height now (board.h): TRANSCRIPT_ROWS lines against the
+  // bottom edge, rather than whatever the pet's band left over. That is what turned
+  // twelve lines into fourteen -- the pet and its mark end 34px above where this
+  // pane starts on the wide panel, and the row it gained was bare black before.
+  const int PAD = TRANSCRIPT_PAD, LH = HUD_LH, WIDTH = TEXT_COLS;
+  const int SHOW = TRANSCRIPT_ROWS;
+  const int AREA = TRANSCRIPT_H;
+  // WIDTH is the wrap width in 6px glyphs, so the wide panel reads twice the
+  // transcript per line.
+  spr.fillRect(0, TRANSCRIPT_TOP, W, AREA, p.bg);
   spr.setTextSize(1);
 
   if (tama.lineGen != lastLineGen) { msgScroll = 0; lastLineGen = tama.lineGen; wake(); }
