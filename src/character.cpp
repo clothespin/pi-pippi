@@ -52,7 +52,10 @@ static LovyanGFX*   _tgt = &spr;
 static void gifPlace() {
   int outW = peekMode ? gifW / 2 : gifW;
   int outH = peekMode ? gifH / 2 : gifH;
-  gifX = (spr.width() - outW) / 2;
+  // Home: the pet is centred on the band's own axis, not the canvas's, because the
+  // provider's mark wears the right-hand column of it. Peek has no mark beside it --
+  // the pet is climbing into the info panel -- so it keeps its old centre.
+  gifX = peekMode ? (spr.width() - outW) / 2 : PET_CX - outW / 2;
   gifY = peekMode ? (PEEK_TOP - outH) / 2 : (HOME_H - outH) / 2;
 }
 static uint32_t    nextFrameAt = 0;

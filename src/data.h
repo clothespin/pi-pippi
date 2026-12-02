@@ -93,6 +93,13 @@ struct TamaState {
   // approve line beside "approve? 12s" on a 240px panel. ASCII by contract, so
   // the length is both a character count and a byte count.
   char     promptTag[8];
+  // Who is answering, as a badge key: the wire's `provider`, lowercase and stripped
+  // of punctuation by the bridge, so this is compared byte for byte against the
+  // table in provider_badges.h. Sixteen because the bridge clamps to fifteen and the
+  // sixteenth has to be free for the terminator; the key is also what a hashed
+  // fallback square is coloured from, so what is drawn is a function of this string
+  // and nothing else.
+  char     provider[16];
 };
 
 // ---------------------------------------------------------------------------
@@ -199,6 +206,17 @@ static void _applyJson(const char* line, TamaState* out) {
   const char* ph = doc["phase"];
   out->phase = !ph ? PHASE_NONE : strcmp(ph, "decode")  == 0 ? PHASE_DECODE
                        : strcmp(ph, "prefill") == 0 ? PHASE_PREFILL : PHASE_NONE;
+  // Absent means no provider, which is the rule `phase` and `prompt` above both
+  // state: the field is cleared, not held. A mark kept on after the session moved to
+  // another provider -- or after the bridge that named it went away -- attributes a
+  // turn to the wrong company, and a badge that is sometimes stale is worse than one
+  // that is sometimes blank.
+  if (const char* prov = doc["provider"]) {
+    strncpy(out->provider, prov, sizeof(out->provider) - 1);
+    out->provider[sizeof(out->provider) - 1] = 0;
+  } else {
+    out->provider[0] = 0;
+  }
   // ---------------------------------------------------------------- usage
   //
   // Whole-array semantics: a snapshot either carries the rows it wants drawn or it

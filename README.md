@@ -326,6 +326,29 @@ state of a session with no usage service, and is deliberately not the same appea
 as an exhausted account. Both come from `boardGauge()` in [src/board.cpp](src/board.cpp) so the
 two boards read alike.
 
+## The provider mark
+
+The home screen wears the mark of whoever is answering, in the corner of the band the
+pet sits in. On the 320px panel the pet gives up a column on the right for it — 56px,
+and the pet centres itself in what is left. On the 135px StampS3 there is no room for
+that trade, so a 24px mark goes in the corner of the band and the pet stays where it
+has always been.
+
+Sixteen providers ship a mark with the firmware, cut into 4-bit indexed tiles by
+[tools/make_badges.py](tools/make_badges.py) from the fetched originals recorded in
+[assets/logos/SOURCES.json](assets/logos/SOURCES.json). Each is drawn on an opaque tile
+the tool chose — white under a dark mark, black under a light one — because ollama
+ships black and huggingface ships yellow, and one shared background would have muted
+one of them. Only one is ever on screen, so they do not have to agree with each other.
+
+Anything else gets a square in a colour hashed from its own key with that key's initial
+on it: never another provider's colour, and the same colour on every panel and every
+reboot. A square is a designed appearance, not a missing one — the roster is bounded,
+and the thousands of gateways that will never publish a logo deserve to be told apart
+anyway. No mark at all means the bridge named no provider, which is what a session
+with nothing reporting usage looks like, and is deliberately not the same appearance as
+a provider we have no art for.
+
 ## Status LED
 
 On the Core2 the green front LED is a session indicator, positioned to be read
@@ -359,6 +382,7 @@ src/
   buddies/       — one file per species, seven anim functions each
   ble_bridge.cpp — Nordic UART service, line-buffered TX/RX
   character.cpp  — GIF decode + render
+  provider_badges.cpp — generated provider art (tools/make_badges.py)
   data.h         — wire protocol, JSON parse
   xfer.h         — folder push receiver
   stats.h        — NVS-backed stats, settings, owner, species choice

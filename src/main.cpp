@@ -5,6 +5,7 @@
 #include "board.h"   // W/H, BOARD_* flags, power/brightness/touch wrappers
 #include "data.h"
 #include "buddy.h"
+#include "provider_badges.h"   // generated art: the provider's mark beside the pet
 
 M5Canvas spr = M5Canvas(&M5.Lcd);
 
@@ -1286,6 +1287,53 @@ void drawPet() {
   spr.printf("%u/%u", petPage + 1, PET_PAGES);
 }
 
+// The provider's mark, in the corner of the band the pet lives in. A blank is drawn
+// rather than skipped: the sprite is not cleared between frames, so a mark from a
+// session that ended would go on being credited to whoever is talking now -- which
+// is the one thing a badge must not do.
+static void drawProviderBadge() {
+  const Palette& p = characterPalette();
+  const bool big = BOARD_HAS_TOUCH;
+  const int size = big ? PROVIDER_BADGE_BIG : PROVIDER_BADGE_SMALL;
+
+  if (!tama.provider[0]) {
+    spr.fillRect(BADGE_X, BADGE_Y, size, size, p.bg);
+    return;
+  }
+
+  const int idx = providerBadgeFind(tama.provider);
+  if (idx < 0) {
+    // No mark for this provider, which is the designed answer rather than a missing
+    // one: a square in a colour hashed from the key, with the key's initial over it
+    // in opaque white. Deterministic on purpose -- the same gateway is the same
+    // colour on every panel and every boot, and the hash is over the string as it
+    // arrived, which is why the bridge clamps before sending.
+    const uint16_t bg = providerBadgeColor(tama.provider);
+    spr.fillRect(BADGE_X, BADGE_Y, size, size, bg);
+    spr.setTextDatum(MC_DATUM);
+    spr.setTextSize(size >= 48 ? 4 : 2);
+    spr.setTextColor(0xFFFF, bg);
+    char letter[2] = { providerBadgeInitial(tama.provider), 0 };
+    spr.drawString(letter, BADGE_X + size / 2, BADGE_Y + size / 2);
+    spr.setTextDatum(TL_DATUM);
+    return;
+  }
+
+  // 4-bit indexes, even column in the high nibble, against a palette per badge.
+  // Drawn pixel by pixel rather than through a line buffer: 3,136 of them on a panel
+  // already animating a pet, and the cost showed up nowhere next to the transcript
+  // wrapping that runs beside it.
+  const uint16_t* pal = big ? PROVIDER_BADGE_PAL_BIG[idx] : PROVIDER_BADGE_PAL_SMALL[idx];
+  const uint8_t*  bits = big ? PROVIDER_BADGE_BITS_BIG[idx] : PROVIDER_BADGE_BITS_SMALL[idx];
+  for (int y = 0; y < size; y++) {
+    for (int x = 0; x < size; x += 2) {
+      const uint8_t byte = bits[(y * size + x) >> 1];
+      spr.drawPixel(BADGE_X + x, BADGE_Y + y, pal[(byte >> 4) & 0x0F]);
+      if (x + 1 < size) spr.drawPixel(BADGE_X + x + 1, BADGE_Y + y, pal[byte & 0x0F]);
+    }
+  }
+}
+
 void drawHUD() {
   if (tama.promptId[0]) { drawApproval(); return; }
   const Palette& p = characterPalette();
@@ -1773,7 +1821,7 @@ void loop() {
     else if (clocking) drawClock();
     else if (displayMode == DISP_INFO) drawInfo();
     else if (displayMode == DISP_PET) drawPet();
-    else if (settings().hud) drawHUD();
+    else if (settings().hud) { drawHUD(); drawProviderBadge(); }
     if (resetOpen) drawReset();
     else if (settingsOpen) drawSettings();
     else if (menuOpen) drawMenu();

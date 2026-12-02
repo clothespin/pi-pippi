@@ -1,6 +1,7 @@
 #pragma once
 #include <M5Unified.h>
 #include <stdint.h>
+#include "provider_badges.h"   // PROVIDER_BADGE_BIG/SMALL: the badge's two sizes
 
 // ─────────────────────────────────────────────────────────────────────
 // Board abstraction. Everything that differs between the M5Stack StampS3
@@ -113,6 +114,23 @@ static const int HUD_LH = 8;   // transcript row pitch: 6px glyphs + leading
 // scrolling back is worth a press; the rows past it are the oldest, which is the
 // right thing to give up.
 static const int HUD_ROWS = 32;
+
+// Home screen: the pet and the provider's mark share the band above the transcript,
+// and every number here comes off W so the layout is one decision rather than a
+// per-panel `if`. The wide panel has room for the two side by side, so the pet gives
+// up a right-hand column to the mark; the 135px panel has no such room and pins a
+// smaller mark to the corner of the band instead, with the pet where it has always
+// been. The sizes are the ones tools/make_badges.py rasterizes, taken from the
+// generated header so the art and the layout cannot drift apart by somebody editing
+// the wrong five.
+static const int BADGE_SIZE = BOARD_HAS_TOUCH ? PROVIDER_BADGE_BIG : PROVIDER_BADGE_SMALL;
+static const int BADGE_PAD  = 4;
+static const int BADGE_X = W - BADGE_PAD - BADGE_SIZE;
+static const int BADGE_Y = BADGE_PAD;
+
+// The pet's horizontal centre on the home screen, which is the whole of the
+// character's placement rule: the band minus the column the mark is wearing.
+static const int PET_CX = BOARD_HAS_TOUCH ? (W - BADGE_SIZE) / 2 : W / 2;
 
 // ──────────────────────────── power ────────────────────────────────────
 // Battery percentage from 0..100. On boards with a PMIC gauge that is the
