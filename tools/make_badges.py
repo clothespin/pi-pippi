@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import json
 import subprocess
 import sys
@@ -495,10 +496,147 @@ char providerBadgeInitial(const char* id) {{
           f"{n * PAL_SIZE * 2 * 2 / 1024:.1f}K of palette)")
 
 
+# ------------------------------------------------------------------ verify
+# The generated source is read back here and unpacked the way the device unpacks it.
+# The unpack below is a transcription of the blit in drawProviderBadge() in
+# src/main.cpp -- byte (y*size + x)/2, even column in the high nibble, index into
+# that badge's own palette -- and not the inverse of pack(). Writing it as the device
+# has it is the point: the two agreeing with each other proves nothing, because they
+# could be wrong the same way. What they have to agree with is the master, and the
+# measurement of that agreement is the silhouette number this prints.
+def unpack_device(bits: list[int], size: int) -> list[int]:
+    px = []
+    for y in range(size):
+        for x in range(0, size, 2):
+            byte = bits[(y * size + x) >> 1]
+            px.append((byte >> 4) & 0x0F)
+            if x + 1 < size:
+                px.append(byte & 0x0F)
+    return px
+
+
+def read_arrays(name: str) -> dict[str, list[int]]:
+    """One 2-D array out of the generated source, keyed by the `// id` line the
+    emitter puts over each row. Keyed rather than positional so a badge that moves in
+    the file shows up as a mismatch against the id list instead of quietly trading art
+    with its neighbour."""
+    text = SOURCE.read_text()
+    m = re.search(r"\b" + name + r"\[[^\]]*\]\[[^\]]*\][^{]*\{(.+?)\n\};", text, re.S)
+    if not m:
+        sys.exit(f"{name} not found in {SOURCE} -- did the emitter change shape?")
+    rows: dict[str, list[int]] = {}
+    key = None
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("//"):
+            key = line[2:].strip()
+            rows[key] = []
+        elif key is None:
+            sys.exit(f"{name}: data before the first id comment")
+        else:
+            rows[key] += [int(t, 16) for t in re.findall(r"0x[0-9A-Fa-f]+", line)]
+    return rows
+
+
+def read_ids() -> list[str]:
+    m = re.search(r"\bPROVIDER_BADGE_IDS\[[^\]]*\][^{]*\{(.+?)\n\};", SOURCE.read_text(), re.S)
+    if not m:
+        sys.exit(f"PROVIDER_BADGE_IDS not found in {SOURCE}")
+    return re.findall(r'"([a-z0-9]+)"', m.group(1))
+
+
+def silhouette_truth(key: str, tile: tuple[int, int, int], size: int) -> list[bool]:
+    """The mark on its tile, before any quantization: the picture the panel is supposed
+    to show. Ink is anything that is not the tile colour."""
+    rec = json.loads(MANIFEST.read_text())["entries"][key]
+    path = LOGOS / rec["file"]
+    master = raster_svg(path) if path.suffix == ".svg" else raster_png(path)
+    px = badge(master, tile, size).tobytes()
+    return [px[3 * i] != tile[0] or px[3 * i + 1] != tile[1] or px[3 * i + 2] != tile[2]
+            for i in range(size * size)]
+
+
+# Measured, not guessed. Over the 16 marks at both sizes the true decode has never
+# scored below 0.71 (qwen at 56) or 0.74 (sglang at 24), while deliberately reading the
+# same bytes wrong drags at least one badge down to: 0.05 transposed, 0.14 with a row
+# stride a byte short, 0.23 vertically flipped, 0.51 with the two nibbles swapped. The
+# floor sits between the two clusters, nearer the corruptions than the marks -- the
+# nibble swap is the subtle one, and it is caught by a whisker.
+IOU_FLOOR = 0.60
+
+
+def verify(rows: list[dict]) -> int:
+    """Every badge at both sizes: does the file decode to the picture that was meant to
+    ship. 0 when they all do."""
+    ids = read_ids()
+    want = [r["key"] for r in rows]
+    if ids != want:
+        print(f"  FAIL ids: file has {ids}, the tool built {want}")
+        return 1
+
+    pals = {"big": read_arrays("PROVIDER_BADGE_PAL_BIG"), "small": read_arrays("PROVIDER_BADGE_PAL_SMALL")}
+    bits = {"big": read_arrays("PROVIDER_BADGE_BITS_BIG"), "small": read_arrays("PROVIDER_BADGE_BITS_SMALL")}
+    worst = (2.0, "")
+    for row in rows:
+        for size, slot in ((BIG, "big"), (SMALL, "small")):
+            key = row["key"]
+            b, p = bits[slot].get(key), pals[slot].get(key)
+            if b is None or p is None:
+                print(f"  FAIL {key}/{size}: missing from the generated source")
+                return 1
+            if len(b) != bits_per_size(size):
+                print(f"  FAIL {key}/{size}: {len(b)} bytes in the file, expected {bits_per_size(size)}")
+                return 1
+            if len(p) != PAL_SIZE:
+                print(f"  FAIL {key}/{size}: {len(p)} palette words, expected {PAL_SIZE}")
+                return 1
+            # Byte for byte what quantize() and pack() produced, so a bad emit, a
+            # truncated array or a reordered id cannot be mistaken for a rendering
+            # difference further down.
+            if b != list(row[slot]["bits"]) or p != row[slot]["pal"]:
+                print(f"  FAIL {key}/{size}: the file does not hold what the tool built")
+                return 1
+
+            # And the part that is not a round trip: the decoded pixels as an ink mask,
+            # against the master's silhouette. A flipped or transposed blit moves this
+            # and nothing else here does.
+            tile565 = to565(*row["tile"])
+            if tile565 not in p:
+                print(f"  FAIL {key}/{size}: the tile colour is not in its own palette")
+                return 1
+            index = unpack_device(b, size)
+            if max(index) >= PAL_SIZE:
+                print(f"  FAIL {key}/{size}: the blit indexes {max(index)} but the palette holds {PAL_SIZE}")
+                return 1
+            # Ink by colour, never by index: median cut is free to put the tile colour in
+            # several palette slots -- deepseek's black lands on four of the sixteen -- so
+            # "the background is entry N" is wrong the moment it does. Compared in 565,
+            # because from565(to565(x)) is not x for a colour 565 cannot hold, and an
+            # exact match against the 8-bit tile would call the tile itself ink.
+            ink_pal = [v != tile565 for v in p]
+            decoded = [ink_pal[i] for i in index]
+            truth = silhouette_truth(key, row["tile"], size)
+            both = sum(1 for a, c in zip(decoded, truth) if a and c)
+            either = sum(1 for a, c in zip(decoded, truth) if a or c)
+            iou = both / either if either else 1.0
+            if iou < worst[0]:
+                worst = (iou, f"{key} at {size}")
+            if iou < IOU_FLOOR:
+                print(f"  FAIL {key}/{size}: decoded art matches the master at {iou:.2f} "
+                      f"-- the blit is not drawing what was rasterized")
+                return 1
+    print(f"  {len(rows)} badges x 2 sizes: file decodes to the shipped picture; "
+          f"worst silhouette match {worst[0]:.2f} ({worst[1]}, floor {IOU_FLOOR})")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--preview", metavar="PNG", help="write a contact sheet here and change nothing")
     ap.add_argument("--check-hash", action="store_true", help="print the fallback colour for each id given on the command line")
+    ap.add_argument("--verify", action="store_true", help="decode src/provider_badges.cpp the way the device blits it and check the result against the masters")
     ap.add_argument("ids", nargs="*", help="ids for --check-hash")
     args = ap.parse_args()
 
@@ -513,6 +651,8 @@ def main() -> int:
         preview(rows, Path(args.preview))
         print(f"{len(rows)} badges rendered to {args.preview}")
         return 0
+    if args.verify:
+        return verify(rows)
     emit(rows)
     return 0
 
