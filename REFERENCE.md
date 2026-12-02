@@ -89,6 +89,7 @@ keepalive every 10 seconds:
     ],
     "low": 5
   },
+  "provider": "anthropic",
   "prompt": {
     "id": "req_abc123",
     "tool": "Bash",
@@ -111,6 +112,7 @@ keepalive every 10 seconds:
 | `prefill`      | Optional. Prompt tokens/second, measured by the bridge                            |
 | `decode`       | Optional. Output tokens/second, measured by the bridge                            |
 | `usage`        | Optional. Provider allowance and balance, one meter per counter — see below       |
+| `provider`     | Optional. Who is answering, as a badge key: lower case, no punctuation, at most 15 bytes. The device draws that provider's mark beside the pet, or a square coloured from a hash of the key with the key's initial on it when it has no mark for it. Absent means no provider and clears the badge — it does not mean "unchanged", any more than an absent `prompt` means the last question is still being asked |
 | `prompt`       | Only present when a permission decision is needed. The `id` is what you echo back |
 
 A few useful derived signals: `running > 0` means at least one session is
@@ -146,6 +148,16 @@ empty".
 room. It is sent with the data rather than configured on the pet because it is a
 judgement about the account, and the person making it is at the keyboard. Absent
 means 5.
+
+`provider` names who is answering, and the pet wears their mark. It is a key, not a
+display name: lower case, punctuation stripped, 15 bytes, so `Hugging Face`,
+`hugging-face` and `HUGGINGFACE` are one badge and two spellings of the same local
+server cannot be two colours. A bridge may map a name it knows to a mark — pi sends
+`openai-codex` and `Kimi For Coding` as `openai` and `moonshot` — and a name it does
+not send through as it comes, which the device draws as a square whose colour is a
+hash of the key with the key's initial on it. No art is required of a bridge: an
+unrecognised key is a correct badge, and a wrong one is a claim about somebody's
+account. Clamp before you send, because the hash is taken over what arrives.
 
 `prompt.tag` names the session that is asking, for the case where several agent
 windows share one pet and the person at the buttons needs to know whose `rm` they

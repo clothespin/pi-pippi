@@ -33,6 +33,7 @@ import {
   encodeTurn,
   localMidnightEpoch,
   oneLine,
+  providerBadgeKey,
   timeSync,
   truncateBytes,
   MAX_ENTRIES,
@@ -294,6 +295,9 @@ export class BuddyBridge {
   private uiPrompt = false;
   private uiPromptLabel = "";
   private lastActivity = "";
+  // The badge key, not the raw provider id: derived once per change by noteProvider
+  // so a snapshot cannot go out with a spelling the device has no art for.
+  private providerKey?: string;
   private entries: string[] = [];
   private tools = new Map<string, ToolRow>();
   private tokensTotal = 0;
@@ -700,6 +704,25 @@ export class BuddyBridge {
   }
 
   /**
+   * Who is answering, as pi names it: `event.model.provider` from model_select,
+   * and `ctx.model.provider` when a session starts, because restoring a session
+   * does not fire model_select and a resumed window would otherwise sit there with
+   * no badge on a panel that has been asleep long enough to need one.
+   *
+   * `undefined` is an answer, and it is "no provider": the device clears its field
+   * and draws nothing, which is what a session that has not picked a model yet
+   * deserves. A change is the only thing worth a snapshot -- pi re-announces the
+   * same model on more events than one would like, and a pet that repaints for
+   * those learns nothing.
+   */
+  noteProvider(provider: string | undefined): void {
+    const next = providerBadgeKey(provider);
+    if (next === this.providerKey) return;
+    this.providerKey = next;
+    this.markDirty();
+  }
+
+  /**
    * Timing marks for one assistant response. The bridge measures speed itself
    * because providers report token counts but no clock: `prefill` is prompt
    * tokens over time-to-first-token, `decode` is output tokens over streaming
@@ -860,6 +883,7 @@ export class BuddyBridge {
       prefill: this.meanRate(this.prefillSamples),
       decode: this.meanRate(this.decodeSamples),
       phase: this.responsePhase(),
+      provider: this.providerKey,
       // The usage row is absent rather than zeroed when this session has no usage
       // service, which is the ordinary case and not a failure: the device draws no
       // row, and cannot mistake "we never asked" for "nothing spent".

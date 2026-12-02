@@ -35,6 +35,12 @@
  *                                      Enter, so two windows cannot fight -- see
  *                                      the reclaim note in README.md.
  *   PI_BUDDY_OWNER=<name>              default: git user.name, else $USER
+ *   PI_BUDDY_PROVIDER=<id>             default: the session's model provider;
+ *                                      the badge on the right of the pet. Set it
+ *                                      when the provider pi is told about is a
+ *                                      proxy -- llama-swap serving Qwen should
+ *                                      wear Qwen's mark, and only the person who
+ *                                      configured the box can say so.
  *   PI_BUDDY_TAG=<label>               default: the working directory's name;
  *                                      shown on the device beside an approval
  *   PI_BUDDY_DEVICE=<address>          override the saved device
@@ -194,6 +200,10 @@ export default function activate(pi: ExtensionAPI): void {
 
   const disabled = envFlag(process.env.PI_BUDDY_DISABLE);
   const onTimeoutAllow = (process.env.PI_BUDDY_ON_TIMEOUT ?? "block").trim().toLowerCase() === "allow";
+  // The provider pi reports is a fact about the endpoint; this is a fact about what
+  // is on the other end of it. Whitespace-only counts as unset: `PI_BUDDY_PROVIDER=`
+  // in a shell profile is somebody meaning "no override", not "draw an empty badge".
+  const providerOverride = process.env.PI_BUDDY_PROVIDER?.trim() || undefined;
 
   // ------------------------------------------------------------------ startup
 
@@ -215,6 +225,10 @@ export default function activate(pi: ExtensionAPI): void {
       return;
     }
     try {
+      // Before start, so the first snapshot out of the gate already says who is
+      // answering: restoring a session does not fire model_select, and this is the
+      // only place a resumed window finds out.
+      bridge.noteProvider(providerOverride ?? ctx.model?.provider);
       await bridge.start({
         claimBoard,
         owner: guessOwner(),
@@ -249,9 +263,11 @@ export default function activate(pi: ExtensionAPI): void {
   });
 
   // A provider that said "no report for this model" stays asleep until the model
-  // changes, which is the one thing that can make the answer different.
-  pi.on("model_select", async () => {
+  // changes, which is the one thing that can make the answer different. The badge
+  // rides the same event for the same reason: the model is what it is drawn from.
+  pi.on("model_select", async (event) => {
     usage.modelChanged();
+    bridge.noteProvider(providerOverride ?? event.model?.provider);
   });
 
   // --------------------------------------------------------------- live state

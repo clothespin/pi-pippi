@@ -291,6 +291,7 @@ Environment variables (all optional; every one is read at session start):
 | `PI_BUDDY_CLAIM_DIR` | `/tmp/pi-buddy-claims` | the claim board: who may take the buddy, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_BUDDY_STATE_DIR` if you relocate that |
 | `PI_BUDDY_OWNER` | git user, else `$USER` | shown by the `owner` command |
 | `PI_BUDDY_TAG` | working directory's name | shown beside an approval on the pet |
+| `PI_BUDDY_PROVIDER` | the session's model provider | whose mark to wear beside the pet |
 | `PI_BUDDY_TURN_EVENTS` | off | also send `{"evt":"turn"}` messages |
 | `PI_BUDDY_WIRE_LOG` | — | append every tx/rx line to a file |
 | `PI_BUDDY_STATE_DIR` | `$XDG_CACHE_HOME/pi-buddy` | where the device address, owner and daily token counter live |
@@ -308,6 +309,17 @@ as a provider's own, so what it shows you is the real layout with invented numbe
 What it does not test is the query itself: the service on the event bus is bypassed
 entirely, and the log says so once per distinct spec, because a bar that looks
 ordinary and is not is the one failure mode this feature cannot afford.
+
+The badge is the other thing the model is read for. `model_select` carries the
+provider, and `ctx.model` is read at `session_start` because restoring a session does
+not fire `model_select` — a resumed window would otherwise show no mark until you
+cycled models. pi's name for a provider is not always the name of the company whose
+account it is, so `openai-codex` is sent as `openai` and `Kimi For Coding` as
+`moonshot`; a proxy pi knows nothing about — `llama-swap`, `my-box-lan` — goes
+through as it came and the pet draws a square coloured from a hash of it with its
+initial on top, which is the designed answer and not a missing logo. Set
+`PI_BUDDY_PROVIDER=anthropic` when you know better than the endpoint: llama-swap
+serving Claude should wear Claude's mark, and only you have configured the box.
 
 Settings that persist across sessions (`state.ts`): the paired address, the
 approvals policy, on/off, and the token counter — which resets at local
