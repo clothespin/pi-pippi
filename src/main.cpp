@@ -1520,6 +1520,7 @@ static void approvePrompt() {
   sendCmd(cmd);
   responseSent = true;
   responseDeny = false;
+  dataDemoAnswer();   // in demo there is no bridge to take the question back
   uint32_t tookS = (millis() - promptArrivedMs) / 1000;
   statsOnApproval(tookS);
   playSound(Snd::Approve);
@@ -1532,6 +1533,7 @@ static void denyPrompt() {
   sendCmd(cmd);
   responseSent = true;
   responseDeny = true;
+  dataDemoAnswer();   // in demo there is no bridge to take the question back
   statsOnDenial();
   playSound(Snd::Deny);
 }

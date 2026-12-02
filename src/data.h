@@ -115,18 +115,66 @@ static bool     _demoMode   = false;
 static uint8_t  _demoIdx    = 0;
 static uint32_t _demoNext   = 0;
 
-struct _Fake { const char* n; uint8_t t,r,w; bool c; uint32_t tok; };
-static const _Fake _FAKES[] = {
-  {"asleep",0,0,0,false,0}, {"one idle",1,0,0,false,12000},
-  {"busy",4,3,0,false,89000}, {"attention",2,1,1,false,45000},
-  {"completed",1,0,0,true,142000},
+// Each scenario describes the whole home screen, not just the counters: whose
+// mark sits beside the pet, which half of a response the lamps say is in
+// flight, and what the transcript pane is scrolling. `asking` additionally owns
+// a prompt, which the panel can answer -- see dataDemoAnswer(). An empty
+// `prov` means no mark, exactly as an absent `provider` means that on the wire
+// (it does not mean "unchanged"), and one unlisted spelling (`llama-swap`) is
+// in the rotation so the hashed square is demonstrated beside the real marks:
+// the device compares badge keys byte for byte and never canonicalises, so it
+// hashes what the bridge sent, same as at runtime.
+struct _Fake {
+  const char* n;
+  uint8_t     t, r, w;
+  bool        c;
+  uint32_t    tok;
+  const char* prov;        // badge key, "" for none
+  const char* ph;          // "prefill" | "decode" | NULL: which half is in flight
+  const char* tool;        // asking only: the tool name the dialog shows large
+  const char* hint;        // asking only: what it wants to run
+  const char* lines[4];    // transcript newest first; NULL ends the list
 };
+static const _Fake _FAKES[] = {
+  {"asleep",   0,0,0,false,      0, "",         NULL,       NULL,   NULL,
+               {NULL}},
+  {"one idle", 1,0,0,false,  12000, "anthropic",NULL,       NULL,   NULL,
+               {"09:12 edit src/data.h", NULL}},
+  {"busy",     4,3,0,false,  89000, "sglang",   "decode",   NULL,   NULL,
+               {"09:31 bash cargo build --release --features demo",
+                "09:30 read src/main.cpp", "09:29 edit src/data.h", NULL}},
+  {"attention",2,1,1,false,  45000, "llama-swap","prefill", NULL,   NULL,
+               {"09:44 waiting on a decision",
+                "09:43 edit bridges/pi/bridge.ts", NULL}},
+  {"completed",1,0,0,true,  142000, "openai",   NULL,       NULL,   NULL,
+               {"09:52 done: tests green", "09:51 bash npm test", NULL}},
+  {"asking",   1,1,1,false,  23000, "anthropic",NULL,       "bash",
+               "git push origin main",
+               {"09:58 needs a decision", NULL}},
+};
+static const uint8_t FAKE_N = sizeof(_FAKES) / sizeof(_FAKES[0]);
+
+// Set when the panel answers the demo's prompt: there is no bridge to take the
+// question off the screen, so the demo schedules its own clearance. The
+// answered "approved" header gets this long to be read, then the prompt goes
+// the way a bridge's next snapshot would clear it.
+static uint32_t _demoAnswerAt = 0;
 
 inline void dataSetDemo(bool on) {
   _demoMode = on;
-  if (on) { _demoIdx = 0; _demoNext = millis(); }
+  _demoAnswerAt = 0;
+  // +8000, not millis(): the rotation steps when `now >= _demoNext`, so arming with
+  // "now" showed scenario 0 for a single frame and skipped asleep entirely.
+  if (on) { _demoIdx = 0; _demoNext = millis() + 8000; }
 }
 inline bool dataDemo() { return _demoMode; }
+
+// Called from the same BtnA/BtnB handlers a live prompt runs through. Outside
+// demo it does nothing -- a real bridge receives the permission command and is
+// the only thing that can end the question.
+inline void dataDemoAnswer() {
+  if (_demoMode && !_demoAnswerAt) _demoAnswerAt = millis() + 2000;
+}
 
 inline bool dataConnected() {
   return _lastLiveMs != 0 && (millis() - _lastLiveMs) <= 30000;
@@ -333,20 +381,6 @@ static _LineBuf<1024> _usbLine, _btLine;
 inline void dataPoll(TamaState* out) {
   uint32_t now = millis();
 
-  if (_demoMode) {
-    if (now >= _demoNext) { _demoIdx = (_demoIdx + 1) % 5; _demoNext = now + 8000; }
-    const _Fake& s = _FAKES[_demoIdx];
-    out->sessionsTotal=s.t; out->sessionsRunning=s.r; out->sessionsWaiting=s.w;
-    out->recentlyCompleted=s.c; out->tokensToday=s.tok; out->lastUpdated=now;
-    out->ctxKnown = false;   // nothing real to gauge
-    out->prefillTps = 0;     // speeds belong to the session that produced them
-    out->decodeTps  = 0;
-    out->phase      = PHASE_NONE;   // nothing is in flight but the demo itself
-    out->connected = true;
-    snprintf(out->msg, sizeof(out->msg), "demo: %s", s.n);
-    return;
-  }
-
   _usbLine.feed(Serial, out);
   // BLE ring buffer is drained manually since it's not a Stream.
   while (bleAvailable()) {
@@ -362,6 +396,61 @@ inline void dataPoll(TamaState* out) {
     } else if (_btLine.len < sizeof(_btLine.buf) - 1) {
       _btLine.buf[_btLine.len++] = (char)c;
     }
+  }
+
+  if (_demoMode) {
+    // Answered: hold the frozen header for its two seconds, then move on. The
+    // modulus is the array, so a scenario added to _FAKES cannot be skipped or
+    // read out of bounds -- the old `% 5` silently did both as soon as the
+    // list grew.
+    if (_demoAnswerAt && now >= _demoAnswerAt) {
+      _demoAnswerAt = 0;
+      _demoIdx = (_demoIdx + 1) % FAKE_N;
+      _demoNext = now + 8000;
+    } else if (now >= _demoNext) {
+      _demoIdx = (_demoIdx + 1) % FAKE_N;
+      _demoNext = now + 8000;
+    }
+    const _Fake& s = _FAKES[_demoIdx];
+    out->sessionsTotal=s.t; out->sessionsRunning=s.r; out->sessionsWaiting=s.w;
+    out->recentlyCompleted=s.c; out->tokensToday=s.tok; out->lastUpdated=now;
+    out->ctxKnown = false;   // nothing real to gauge
+    out->prefillTps = 0;     // speeds belong to the session that produced them
+    out->decodeTps  = 0;
+    out->phase      = s.ph ? (strcmp(s.ph, "decode") == 0 ? PHASE_DECODE : PHASE_PREFILL)
+                           : PHASE_NONE;
+    out->connected = true;
+    snprintf(out->msg, sizeof(out->msg), "demo: %s", s.n);
+
+    // The pane: same rule _applyJson uses -- lineGen bumps only when the newest
+    // line changed, so the scroll position is not thrown away by a snapshot that
+    // says the same thing again.
+    char prev0[sizeof(out->lines[0])];
+    prev0[0] = 0;
+    if (out->nLines > 0) memcpy(prev0, out->lines[0], sizeof(prev0));
+    uint8_t n = 0;
+    while (n < TamaState::TRANSCRIPT_MAX && s.lines[n]) {
+      strncpy(out->lines[n], s.lines[n], sizeof(out->lines[0]) - 1);
+      out->lines[n][sizeof(out->lines[0]) - 1] = 0;
+      n++;
+    }
+    if (n != out->nLines || (n > 0 && strcmp(out->lines[0], prev0) != 0)) out->lineGen++;
+    out->nLines = n;
+
+    strncpy(out->provider, s.prov, sizeof(out->provider) - 1);
+    out->provider[sizeof(out->provider) - 1] = 0;
+
+    if (s.tool) {
+      strncpy(out->promptId,   "demo",   sizeof(out->promptId) - 1);   out->promptId[sizeof(out->promptId)-1] = 0;
+      strncpy(out->promptTool, s.tool,   sizeof(out->promptTool) - 1); out->promptTool[sizeof(out->promptTool)-1] = 0;
+      strncpy(out->promptHint, s.hint,   sizeof(out->promptHint) - 1); out->promptHint[sizeof(out->promptHint)-1] = 0;
+      strncpy(out->promptTag,  "demo",   sizeof(out->promptTag) - 1);  out->promptTag[sizeof(out->promptTag)-1] = 0;
+    } else {
+      // An absent prompt is not an unchanged prompt, on the wire or here.
+      out->promptId[0] = 0; out->promptTool[0] = 0;
+      out->promptHint[0] = 0; out->promptTag[0] = 0;
+    }
+    return;
   }
 
   out->connected = dataConnected();

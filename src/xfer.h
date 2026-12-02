@@ -71,6 +71,10 @@ void petNameSet(const char* name);
 const char* petName();
 void ownerSet(const char* name);
 const char* ownerName();
+// Defined inline in data.h, which is what includes this header. Declared here so
+// `cmd:demo` can reach them; the inline specifier has to match the definitions.
+inline bool dataDemo();
+inline void dataSetDemo(bool on);
 #include "stats.h"
 #include <M5Unified.h>
 #ifdef BUDDY_CAPTURE
@@ -109,6 +113,15 @@ inline bool xferCommand(JsonDocument& doc) {
     const char* n = doc["name"];
     if (n) ownerSet(n);
     _xAck("owner", n != nullptr);
+    return true;
+  }
+
+  if (strcmp(cmd, "demo") == 0) {
+    // Toggles like the menu's Demo item unless `on` says otherwise, and reports the
+    // state it ended in through `n` so a test script can confirm instead of assume.
+    const bool on = (doc["on"] | (uint32_t)(dataDemo() ? 0u : 1u)) != 0;
+    dataSetDemo(on);
+    _xAck("demo", true, on ? 1 : 0);
     return true;
   }
 
