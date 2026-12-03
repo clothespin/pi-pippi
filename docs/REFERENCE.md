@@ -237,6 +237,7 @@ generic counter (e.g. bytes written for chunk acks, otherwise 0).
 | `{"cmd":"owner","name":"Felix"}` | sets owner name          | `{"ack":"owner","ok":true}`  |
 | `{"cmd":"demo"}`                 | toggles, or `"on":true/false` sets | `{"ack":"demo","ok":true,"n":1}` — `n` is the new state |
 | `{"cmd":"snd","name":"prompt"}`  | one event sound by name  | `{"ack":"snd","ok":true,"n":0}` — `n` is the enum id, `ok:false` unknown name |
+| `{"cmd":"baud","rate":2000000}`  | console line rate (115200, 230400, 460800, 921600, 1000000, 2000000) | `{"ack":"baud","ok":true,"n":2000000}` — the ack leaves at the **old** rate, `n` names the new one; `ok:false` off-list. 115200 on every boot |
 | `{"cmd":"unpair"}`               | erase stored BLE bonds   | `{"ack":"unpair","ok":true}` |
 
 **Status response.** The bridge polls this every couple of seconds to
