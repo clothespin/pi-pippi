@@ -28,7 +28,7 @@ You need an [M5Stack board](#which-board) and a Linux or macOS machine with
 Bluetooth and the [pi](https://github.com/earendil-works/pi) coding agent.
 
 1. **Flash the device** (once) from the
-   [firmware repository](https://github.com/kaichen/m5stack-desktop-buddy):
+   [firmware repository](https://github.com/clothespin/pippi-m5stack):
 
    ```bash
    pio run -e m5stack-core2 -t upload   # or -e m5stick-s3
@@ -116,9 +116,9 @@ front status LED.
 | --- | --- |
 | [bridges/pi/README.md](bridges/pi/README.md) | every `/pippi` command and the BlueZ setup |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | the deep dive: input state machine, the seven states, the provider mark, activity lamps, LED, pack plumbing, readback |
-| [docs/REFERENCE.md](docs/REFERENCE.md) | the complete wire protocol — build your own bridge or device (owned by [the firmware repo](https://github.com/kaichen/m5stack-desktop-buddy/blob/main/REFERENCE.md), vendored here by hash) |
+| [docs/REFERENCE.md](docs/REFERENCE.md) | the complete wire protocol — build your own bridge or device (owned by [the firmware repo](https://github.com/clothespin/pippi-m5stack/blob/main/REFERENCE.md), vendored here by hash) |
 | [BRIDGES.md](BRIDGES.md) | which agents are compatible today and how to add a new bridge |
-| [pippi-m5stack](https://github.com/kaichen/m5stack-desktop-buddy) | firmware source, tools, hardware roadmap, release gates |
+| [pippi-m5stack](https://github.com/clothespin/pippi-m5stack) | firmware source, tools, hardware roadmap, release gates |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | how this repo takes (or doesn't take) contributions |
 
 ## License

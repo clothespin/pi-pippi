@@ -17,7 +17,7 @@ of each integration.
 ## Enabling a bridge
 
 Each bridge has its own enable flow. The one that ships with this firmware is
-the [pi](https://github.com/kaichen/m5stack-desktop-buddy/tree/main/bridges/pi) extension:
+the [pi](https://github.com/clothespin/pi-pippi/tree/main/bridges/pi) extension:
 
 ```bash
 pi install ./bridges/pi     # then /pippi scan, /pippi connect <address>
@@ -25,7 +25,7 @@ pi install ./bridges/pi     # then /pippi scan, /pippi connect <address>
 
 It filters on the NUS service UUID, saves the device, and reconnects on the
 next session. See
-[bridges/pi/README.md](https://github.com/kaichen/m5stack-desktop-buddy/tree/main/bridges/pi/README.md)
+[bridges/pi/README.md](https://github.com/clothespin/pi-pippi/tree/main/bridges/pi/README.md)
 for the radio setup (BlueZ over D-Bus, spoken in `bluez.ts`).
 
 For the upstream Claude desktop app (macOS and Windows):
