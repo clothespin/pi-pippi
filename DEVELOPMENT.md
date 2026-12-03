@@ -382,8 +382,8 @@ this repository
 
 ## Availability
 
-The pi bridge is part of this project: `pi install ./bridges/pi` and it runs
-wherever the OS has a BLE stack (BlueZ on Linux). The upstream Claude desktop
+The pi bridge is published to npm: `pi install npm:@clothespin/pi-pippi` and it
+runs wherever the OS has a BLE stack (BlueZ on Linux). The upstream Claude desktop
 app is the restricted case — its BLE bridge appears only in developer mode
 (**Help → Troubleshooting → Enable Developer Mode**), it isn't an officially
 supported product feature, and it filters on an advertise name this firmware

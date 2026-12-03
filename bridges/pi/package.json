@@ -1,7 +1,6 @@
 {
-  "name": "pi-pippi-bridge",
+  "name": "@clothespin/pi-pippi",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "pi extension that drives an M5Stack desk-pet pippi over BLE",
   "keywords": [
@@ -11,14 +10,42 @@
     "m5stack",
     "ble"
   ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/clothespin/pi-pippi.git",
+    "directory": "bridges/pi"
+  },
+  "homepage": "https://github.com/clothespin/pi-pippi#readme",
+  "bugs": {
+    "url": "https://github.com/clothespin/pi-pippi/issues"
+  },
   "pi": {
     "extensions": [
       "./index.ts"
     ]
   },
+  "files": [
+    "index.ts",
+    "approvals.ts",
+    "ble.ts",
+    "bluez.ts",
+    "bridge.ts",
+    "claims.ts",
+    "protocol.ts",
+    "simulate.ts",
+    "state.ts",
+    "transport.ts",
+    "usage.ts",
+    "README.md",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "test": "node --import ./tests/sandbox_board.mjs --test tests/",
     "test:protocol": "node --test tests/protocol.test.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.7.0",

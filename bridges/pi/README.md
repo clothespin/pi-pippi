@@ -37,11 +37,13 @@ already talking to BlueZ.
 
 ```bash
 # Register the extension (writes to ~/.pi/agent/settings.json)
-pi install ./bridges/pi
+pi install npm:@clothespin/pi-pippi
 ```
 
 Then `/reload` inside pi (or start a new session) and run `/pippi on`. Check what
-pi has registered with `pi list`, and undo with `pi remove ./bridges/pi`.
+pi has registered with `pi list`, and undo with
+`pi remove npm:@clothespin/pi-pippi`. Working from a checkout instead of npm?
+`pi install ./bridges/pi` loads it straight from the directory.
 
 It loads in place rather than being copied, because `package.json` declares the
 entry point under `pi.extensions` — so editing these files and running `/reload`

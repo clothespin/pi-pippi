@@ -37,7 +37,7 @@ Bluetooth and the [pi](https://github.com/earendil-works/pi) coding agent.
 2. **Install the bridge** into pi:
 
    ```bash
-   pi install ./bridges/pi     # or: pi -e ./bridges/pi for one session
+   pi install npm:@clothespin/pi-pippi   # or: pi -e npm:@clothespin/pi-pippi for one session
    ```
 
 3. **Pair them**: press any button to wake the device, then in pi —
