@@ -27,13 +27,17 @@
  * Env:
  *   PI_PIPPI_DISABLE=1                 load but stay off
  *   PI_PIPPI_TRANSPORT=ble|simulate|null
- *   PI_PIPPI_APPROVALS=off|dangerous|all|tirith
+ *   PI_PIPPI_APPROVALS=off|tirith|regex
  *   PI_PIPPI_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
+ *   PI_PIPPI_REGEX_DENY=<regex>\n…     `regex`: one pattern per line, gated when
+ *                                      the call string matches
+ *   PI_PIPPI_REGEX_ALLOW=<regex>\n…    `regex`: an exemption for a deny match
+ *                                      (never wider than the deny itself)
  *   PI_PIPPI_TIRITH_BIN=<path>         which tirith `approvals: tirith` asks
  *                                      (default: the first on PATH)
  *   PI_PIPPI_TIRITH_TIMEOUT=<sec>      per-check timeout for the engine
- *                                      (default 10; the built-in deny-list
- *                                      judges the call if it fires)
+ *                                      (default 10; the call is then asked about
+ *                                      unchecked, never waved through)
  *   PI_PIPPI_ON_TIMEOUT=block|allow    default block
  *   PI_PIPPI_RECLAIM=<sec>             how long to chase a pippi that dropped by
  *                                      itself (reset, flash, battery swap) before
@@ -62,7 +66,7 @@ import * as path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { parsePolicy, previewInput } from "./approvals.ts";
+import { isLegacyPolicy, parsePolicy, previewInput, readRegexConfig } from "./approvals.ts";
 import { BluezTransport } from "./ble.ts";
 import { askWithDeadline, buildLocalPrompt, PippiBridge, type ApprovalOutcome, type PromptUi } from "./bridge.ts";
 import { ClaimBoard } from "./claims.ts";
@@ -209,9 +213,16 @@ export default function activate(pi: ExtensionAPI): void {
   const disabled = envFlag(process.env.PI_PIPPI_DISABLE);
   const onTimeoutAllow = (process.env.PI_PIPPI_ON_TIMEOUT ?? "block").trim().toLowerCase() === "allow";
   // The engine's own budget, in the seconds this file uses for its other
-  // timeouts. Floored at one second: a hung checker is an error verdict and the
-  // built-in list judges the call, but "forever" would park every tool call.
+  // timeouts. Floored at one second: a hung checker is an override question
+  // about an unchecked call, but "forever" would park every tool call.
   const tirithTimeoutMs = Math.max(1000, envInt(process.env.PI_PIPPI_TIRITH_TIMEOUT, 10) * 1000);
+  // A shell profile or a launcher written before the policy list shrank says
+  // `dangerous` or `all`; the legacy map answers with the mode that replaced
+  // them, and the session says so once rather than letting the human guess why
+  // the pet asks different questions than it used to.
+  if (isLegacyPolicy(process.env.PI_PIPPI_APPROVALS)) {
+    bridgeLog("warn", `PI_PIPPI_APPROVALS=${process.env.PI_PIPPI_APPROVALS?.trim()} is gone; running ${parsePolicy(process.env.PI_PIPPI_APPROVALS)} (off|tirith|regex)`);
+  }
   // The first problem with the engine is the one worth telling the human about;
   // a wedged checker that repeats itself on every tool call would bury the
   // session. The status line keeps saying which engine is in charge either way.
@@ -383,13 +394,13 @@ export default function activate(pi: ExtensionAPI): void {
     }
 
     const input = (event.input ?? {}) as Record<string, unknown>;
-    // Under a delegating policy this is tirith's approval workflow with pippi
+    // Under the default policy this is tirith's approval workflow with pippi
     // as its surface: the engine decides what is worth asking, the gate blocks
     // here while the pet and the terminal ask at once on one clock, and the
-    // answer — an override included, for the verdicts tirith refused to defer —
-    // is recorded back against the pending decision. Everywhere else — the file
-    // tools, codemode, a missing or broken engine — the built-in deny-list
-    // decides. See tirith.ts.
+    // answer — an override included, for the verdicts tirith refused to defer,
+    // and for the calls it could not check at all — is recorded back against
+    // the pending decision. `regex` is the embedded two-list floor; `off` is
+    // off. See tirith.ts.
     const gated = await resolveGateDecision(bridge.config.approvals, event.toolName, input, {
       cwd: ctx.cwd,
       signal: ctx.signal,
@@ -581,7 +592,7 @@ export default function activate(pi: ExtensionAPI): void {
         case "approvals": {
           const policy = parsePolicy(rest.join(" "));
           if (!policy) {
-            notify(ctx, `Approvals: ${approvalsLabel()}. Set with /pippi approvals off|dangerous|all|tirith`, "info");
+            notify(ctx, `Approvals: ${approvalsLabel()}. Set with /pippi approvals off|tirith|regex`, "info");
             break;
           }
           bridge.config.approvals = policy;
@@ -670,7 +681,7 @@ export default function activate(pi: ExtensionAPI): void {
               "/pippi connect [address]   connect (no arg = scan and pick)",
               "/pippi forget              unpair and forget the device",
               "/pippi on|off              enable/disable the bridge",
-              "/pippi approvals <policy>  off | dangerous | all | tirith",
+              "/pippi approvals <policy>  off | tirith | regex",
               "/pippi tag [name]          what this window is called on the pet",
               "/pippi name <name>         rename the pet",
               "/pippi owner [name]        set the owner name",
@@ -710,13 +721,13 @@ export default function activate(pi: ExtensionAPI): void {
   function approvalsLabel(): string {
     const bin = findTirith();
     if (bridge.config.approvals === "tirith") {
-      return bin ? `tirith (engine: ${bin})` : "tirith (not found — built-in deny-list)";
+      // With no engine there is no deny-list behind this mode, so the honest
+      // spelling is what the gate actually does: every call becomes a question.
+      return bin ? `tirith (engine: ${bin})` : "tirith (no engine — every call asks)";
     }
-    // The default mode delegates when an engine is installed, and the status
-    // line is where that is discoverable: "dangerous" alone no longer says
-    // which policy is actually judging.
-    if (bridge.config.approvals === "dangerous" && bin) {
-      return `dangerous (tirith front end: ${bin})`;
+    if (bridge.config.approvals === "regex") {
+      const config = readRegexConfig();
+      return `regex (deny ${config.deny.length}, allow ${config.allow.length})`;
     }
     return bridge.config.approvals;
   }

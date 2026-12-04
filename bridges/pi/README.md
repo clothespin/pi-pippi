@@ -60,7 +60,7 @@ pi -e ./bridges/pi
 /pippi scan                  find pippis (filters by NUS service UUID)
 /pippi connect             → pick one, or: /pippi connect AA:BB:CC:DD:EE:FF
 /pippi status              link, battery, encryption, tokens, last snapshot
-/pippi approvals <policy>  off | dangerous | all | tirith
+/pippi approvals <policy>  off | tirith | regex
 /pippi tag [name]          what this window is called on the pet
 /pippi name <pet>          rename the pet on the device
 /pippi owner [name]        whose desk this is (git user.name by default)
@@ -80,19 +80,26 @@ footer shows `● Pi-A3F2 · 81% · busy` while linked, and
 
 ### Approvals
 
-`approvals: dangerous` (the default) is a deny-list, not a sandbox — pi
-still owns its own safety story. It gates `bash` calls matching a risky
-pattern (recursive delete, `sudo`/`doas`/`pkexec`, `dd` to a raw device,
-`mkfs`, shutdown/reboot, `curl … | sh`, `git push --force`,
-`git reset --hard` / `clean -fd`, `chmod -R`/`777`, writes under `/etc` or
-`/usr`, `DELETE TRUNCATE TABLE`, `kubectl`/`terraform`/`helm` apply-destroy,
-`aws delete|terminate`, …) plus `write`/`edit`/`apply_patch` calls that touch
-a sensitive file (`.env`, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `.netrc`,
-`id_rsa`, `credentials`, shell rc files) or a path that resolves outside the
-workspace. The lists live in `approvals.ts` and are meant to be edited.
-`all` gates every tool call; `off` disables the gate but keeps the pet
-animating. When a `tirith` engine is installed, `dangerous` hands the
-shell-command judgement to it instead — see below.
+`approvals: tirith` (the default) means **the engine decides**: every `bash` and
+`process` call is put to `tirith check`, and whatever it wants a human for
+becomes a question on the pet — with the findings as the "why", and the answer
+recorded back against tirith's pending registry. Pippi is a surface, not a
+second policy; see [With Tirith](#with-tirith-the-pet-as-approval-front-end).
+
+`regex` is the dependency-free floor: two lists, read from
+`PI_PIPPI_REGEX_DENY` and `PI_PIPPI_REGEX_ALLOW` (one regex per line, matched
+against the call's payload — the command for `bash`/`process`, the paths for
+`write`/`edit`/`apply_patch`, the source for `codemode`). A deny match gates;
+an allow match only ever un-gates. The shipped defaults are empty: nothing is
+dangerous until you say so. A pattern that does not compile is reported and
+skipped, so one typo cannot take the whole list down.
+
+`off` disables the gate but keeps the pet animating.
+
+The fixed pattern list (`dangerous`) and gate-everything mode (`all`) are gone:
+a hardcoded set of regexes prompted several times a minute on ordinary work, and
+judging risk is the engine's job. A saved state file or a shell profile still
+saying `dangerous` or `all` is read as `tirith`, and the session says so once.
 
 ### With Tirith: the pet as approval front end
 
@@ -121,17 +128,23 @@ becomes a surface for **tirith's approval workflow**:
    governs the call;
 4. a warning stays advisory, and a plain allow runs.
 
-The built-in lists keep judging what a command engine cannot: `write`/`edit`/
-patch targets, `codemode` scripts, and every call a missing, broken, or timed-
-out engine could not answer — so the delegation degrades to the old behaviour
-instead of to no gate, and `/pippi status` says which engine is in charge
-(`dangerous (tirith front end: /usr/bin/tirith)`).
+There is nothing behind the engine, by design: `write`/`edit`/`apply_patch`
+carry paths and `codemode` carries JavaScript, which no command engine judges,
+so those calls pass (`codemode`'s nested `tools.bash` calls arrive as their own
+`tool_call`, each checked on its own). A missing binary, a timeout, a command
+past tirith's 1 MiB stdin cap, or a malformed verdict is not a pass either — it
+is asked as its own question, "the engine could not check this — run anyway?",
+which an unanswered question turns into a block. That is the whole degradation
+story: no second list of rules to fall back to, and no silent allow either.
+`/pippi status` says which mode and engine are in charge
+(`tirith (engine: /usr/bin/tirith)`, `tirith (no engine — every call asks)`, or
+`regex (deny 3, allow 1)`).
 
 **The policy is what decides, so harden it.** Tirith resolves `.tirith/
 policy.yaml` from the working directory only — no upward walk — so each
 project that runs an agent needs its own copy. This repository ships a
 hardened one at [`.tirith/policy.yaml`](../.tirith/policy.yaml): tirith's
-`ai-agent-heavy` template plus the approval families the deny-list above used
+`ai-agent-heavy` template plus the approval families the removed deny-list used
 to gate (privilege tools, force push, working-tree discard, broad chmod,
 `.env` destruction, raw-device writes, destructive SQL, infra/cloud destroys,
 cron/launchd removal, the blast and sudo rule families), wired into
@@ -139,7 +152,8 @@ cron/launchd removal, the blast and sudo rule families), wired into
 Copy it into a project, merge into any existing file, and check it with
 `tirith policy validate`. Without a policy file tirith runs on its defaults,
 which are looser — `sudo apt install` passes them — and pippi says so once in
-the log, because "the pet stopped asking" should not be a mystery.
+the log, because "the pet stopped asking" should not be a mystery. With nothing
+behind the engine, the policy *is* the gate.
 
 **How this coordinates with `tirith-guard`.** Pippi floats between sessions, so
 no window can opt out of an extension statically and both surfaces load
@@ -191,28 +205,6 @@ to the inner bridge rather than disappearing.
 quiet exactly when a global policy is present, even for a project without a
 `.tirith/` file of its own. Harden both, or neither: the project file is what
 travels with the repo; the global one is what covers every other directory.
-
-**Paths are resolved, not string-compared.** `resolve(cwd, target)` plus a
-structural containing check, so `../other-repo/x.ts` gates the same as
-`/home/you/other-repo/x.ts`, and a sibling whose name merely starts with the
-workspace's name is not mistaken for a descendant. `~` is never expanded. An
-`apply_patch` body is read for its targets too — both dialects (`*** Update
-File:`, and `--- a/`/`+++ b/`/`diff --git` headers) — under exactly the rules
-`write` uses, so a patch cannot reach where `write` could not, and its device
-prompt names the files instead of showing 80 bytes of body. A body we cannot
-parse stays ungated, as it always did: this is a deny-list, and inventing a
-target we cannot read is not how anybody learns to trust the prompt.
-
-**Scratch space is not "outside".** `/tmp`, `/var/tmp` and `os.tmpdir()` are
-throwaways; a write there never gates on location. Sensitive-file rules still
-apply, because `/tmp/.env` is a secret file in a scratch directory. Recursive
-deletes are exempt there too, but only when *every* operand of every `rm` in the
-command is a child of a scratch directory — never the scratch root itself —
-owned by the user running the bridge, and not a symlink pointing out of scratch.
-The ownership half is load-bearing: `/tmp` is world-writable, so what lives
-there is not necessarily yours. Glob and `$var` operands stay gated, because
-resolving them means behaving like a shell, and so does `sudo rm -rf`, which is
-no longer a plain `rm`. `rm -rf /tmp` always asks.
 
 When a call is gated you get **both** prompts at once: pi's confirm dialog in
 the terminal and `prompt:{id,tool,hint}` on the device. Whichever answers
@@ -431,11 +423,13 @@ Environment variables (all optional; every one is read at session start):
 | `PI_PIPPI_DISABLE` | — | `1` loads the extension but keeps it off |
 | `PI_PIPPI_TRANSPORT` | `ble` | `ble` \| `simulate` \| `null` |
 | `PI_PIPPI_DEVICE` | saved device | address to auto-connect |
-| `PI_PIPPI_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` \| `tirith` |
+| `PI_PIPPI_APPROVALS` | `tirith` | `off` \| `tirith` \| `regex` (`dangerous`/`all` are read as `tirith`) |
 | `PI_PIPPI_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
 | `PI_PIPPI_ON_TIMEOUT` | `block` | `block` \| `allow` |
-| `PI_PIPPI_TIRITH_BIN` | first `tirith` on PATH | which engine the Tirith front end asks (`tirith` mode and the auto-delegating `dangerous`) |
-| `PI_PIPPI_TIRITH_TIMEOUT` | `10` | seconds per check; the built-in list judges the call if it fires |
+| `PI_PIPPI_TIRITH_BIN` | first `tirith` on PATH | which engine `tirith` mode asks |
+| `PI_PIPPI_TIRITH_TIMEOUT` | `10` | seconds per check; the call is then asked about unchecked, never waved through |
+| `PI_PIPPI_REGEX_DENY` | empty | `regex`: one regex per line; a match on the call string gates |
+| `PI_PIPPI_REGEX_ALLOW` | empty | `regex`: an exemption for a deny match, never wider than it |
 | `PI_PIPPI_RECLAIM` | `120` | seconds to chase a pippi that dropped by itself; `0` never chases |
 | `PI_PIPPI_CLAIM_DIR` | `/tmp/pi-pippi-claims` | the claim board: who may take the pippi, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_PIPPI_STATE_DIR` if you relocate that |
 | `PI_PIPPI_OWNER` | git user, else `$USER` | shown by the `owner` command |

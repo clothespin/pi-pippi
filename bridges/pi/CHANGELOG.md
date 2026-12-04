@@ -11,17 +11,33 @@
   `select`/`number` from firmware 0.2.0 (REFERENCE.md "Question kinds") and the
   bridge asks those kinds in the terminal until then. Answers are validated
   against the open question; one that does not fit is ignored and logged.
-- **Tirith approval front end.** When a `tirith` engine is installed, the
-  default (`dangerous`) policy and the new `tirith` mode hand `bash`/`process`
+- **Approval policies: `off` · `tirith` · `regex`.** `dangerous` and `all` are
+  removed. A fixed pattern list proved too blunt to run a session on — it
+  prompted several times a minute on ordinary work — and `all` gates calls the
+  engine has already cleared. The default is now `tirith`: the engine decides
+  what deserves a human, with nothing behind it. `regex` is the embedded
+  dependency-free floor — `PI_PIPPI_REGEX_DENY` and `PI_PIPPI_REGEX_ALLOW`, one
+  regex per line, matched against the call string (the command for
+  `bash`/`process`, the paths for `write`/`edit`/`apply_patch`, the source for
+  `codemode`); deny gates, allow only ever un-gates, the shipped defaults are
+  empty, and a pattern that does not compile is reported and skipped. A saved
+  `approvals` or `PI_PIPPI_APPROVALS` still saying `dangerous`/`all` is read as
+  `tirith` and reported once.
+- **Tirith approval front end.** The `tirith` policy hands `bash`/`process`
   calls to `tirith check --defer`: what the engine wants a human for lands in
   tirith's pending registry and is raised as a question on the pet **and** in
   pi's terminal dialog at once, on one clock — first answer wins, and the
   device's A/B answer is recorded back with `tirith pending resolve`. A
   rejection the engine refuses to defer becomes an **override** question: the
   human's yes is the Pi shape of rerunning with the bypass env. Warnings stay
-  advisory; a missing, broken, or timed-out engine falls back to the built-in
-  deny-list, which still judges the file tools and codemode. `/pippi status`
-  says which engine is in charge. `PI_PIPPI_TIRITH_BIN` /
+  advisory, and the calls a command engine cannot judge — the file tools, and a
+  `codemode` script itself (its nested `tools.bash` calls arrive as their own
+  `tool_call`, each checked on its own) — pass. A missing, broken, timed-out, or
+  oversize-engine-limited call is no longer judged by a list: it is asked as
+  "the engine could not check this — run anyway?", which an unanswered question
+  turns into a block. `/pippi status` says which mode and engine are in charge
+  (`tirith (engine: …)`, `tirith (no engine — every call asks)`,
+  `regex (deny N, allow M)`). `PI_PIPPI_TIRITH_BIN` /
   `PI_PIPPI_TIRITH_TIMEOUT` tune it. `tirith-guard` in the same session is no
   longer a conflict: see the guard-yield contract below.
 - **Guard-yield contract.** While a session holds the pippi link with approvals
@@ -37,10 +53,12 @@
   idempotent, syntax-checked before writing, keeps a one-time `.stock.bak`, and
   is re-appliable after `tirith setup pi-cli` refreshes the guard.
 - **Hardened tirith policy** at `.tirith/policy.yaml`: the `ai-agent-heavy`
-  template plus the approval families the built-in deny-list used to gate
+  template plus the approval families the removed deny-list used to gate
   (privilege tools, force push, working-tree discard, broad chmod, `.env`
   destruction, raw-device writes, destructive SQL, infra/cloud destroys,
-  cron/launchd removal), wired into `approval_rules`. Tirith merges the
+  cron/launchd removal), wired into `approval_rules`. With no pattern list
+  behind the engine this file is the gate, so it matters more than it did.
+  Tirith merges the
   user-global `~/.config/tirith/policy.yaml` with the project's
   `.tirith/policy.yaml` (and reports the global path in `policy_path_used`),
   so copy the project file into each project that runs an agent — and harden

@@ -676,7 +676,7 @@ test("a question on the screen outranks a keystroke somewhere else", async () =>
   await bridge.start({
     claimBoard: here,
     device: DEVICE,
-    approvals: "all",
+    approvals: "regex",
     approvalTimeoutMs: 5_000,
     claimBudgetMs: 50,
     minSnapshotGapMs: 0,
@@ -720,7 +720,7 @@ test("a question on the screen outranks a keystroke somewhere else", async () =>
   await goneBridge.start({
     claimBoard: goneBoard,
     device: DEVICE,
-    approvals: "all",
+    approvals: "regex",
     approvalTimeoutMs: 5_000,
     claimPreDelayMs: 0,
     claimBudgetMs: 20,
@@ -756,7 +756,7 @@ test("a question asked into a pippi that has stopped existing comes back", async
   await bridge.start({
     claimBoard: here,
     device: DEVICE,
-    approvals: "all",
+    approvals: "regex",
     approvalTimeoutMs: 60_000, // nothing in this test may be decided by the clock
     claimBudgetMs: 50,
     reclaimMs: 0,
@@ -886,7 +886,7 @@ test("an approval does not wait on a radio that is not there", async () => {
   const bridge = new PippiBridge(transport, new MemoryStateStore(), {});
   // No device configured: nothing to claim, so the caller falls back to the
   // terminal immediately instead of parking a tool call behind a scan.
-  await bridge.start({ claimBoard: window(), approvals: "dangerous", approvalTimeoutMs: 50, claimBudgetMs: 50 });
+  await bridge.start({ claimBoard: window(), approvals: "regex", approvalTimeoutMs: 50, claimBudgetMs: 50 });
   const started = Date.now();
   const outcome = await bridge.requestApproval({ tool: "bash", hint: "rm -rf /tmp/x", localPrompt: async () => null });
   assert.equal(outcome, "unavailable");

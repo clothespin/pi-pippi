@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { askWithDeadline, PippiBridge, MemoryStateStore, type PersistedState } from "../bridge.ts";
+import { DEFAULT_POLICY } from "../approvals.ts";
 import type { BridgeTransport, ScanResult, TransportEvent, TransportState } from "../transport.ts";
 import { MAX_ENTRIES } from "../protocol.ts";
 
@@ -104,7 +105,7 @@ function makeBridge(overrides: Partial<BridgeConfig> = {}, events: import("../br
         minSnapshotGapMs: 0, // synchronous snapshots: no timing flake
         keepaliveMs: 60_000,
         statusPollMs: 60_000,
-        approvals: "all",
+        approvals: "regex",
         approvalTimeoutMs: 5_000,
         ...overrides,
       });
@@ -270,7 +271,7 @@ test("several approvals in one turn are one claim, and a dead radio says so once
     minSnapshotGapMs: 0,
     keepaliveMs: 60_000,
     statusPollMs: 60_000,
-    approvals: "all",
+    approvals: "regex",
     approvalTimeoutMs: 5_000,
     // The claim never lands, so the budget is what ends each attempt.
     claimBudgetMs: 60,
@@ -643,8 +644,8 @@ test("explicit config wins over persisted state; persisted fills the rest", asyn
   const store = new MemoryStateStore({ approvals: "off", device: "SA:VED", enabled: true });
   const transport = new FakeTransport();
   const bridge = new PippiBridge(transport, store);
-  await bridge.start({ approvals: "all", minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
-  assert.equal(bridge.config.approvals, "all", "an explicit policy must not be overwritten by the saved one");
+  await bridge.start({ approvals: "regex", minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+  assert.equal(bridge.config.approvals, "regex", "an explicit policy must not be overwritten by the saved one");
   assert.equal(bridge.config.device, "SA:VED", "unsupplied settings should come from disk");
   await bridge.stop();
 
@@ -652,6 +653,31 @@ test("explicit config wins over persisted state; persisted fills the rest", asyn
   await inherit.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
   assert.equal(inherit.config.approvals, "off", "with nothing explicit, the saved policy applies");
   await inherit.stop();
+});
+
+test("a saved policy that no longer exists is read through the legacy map", async () => {
+  // State files written before `dangerous`/`all` were removed name a policy
+  // nobody can set now: the load says so and runs the mode that replaced them,
+  // rather than carrying a dead string into the gate.
+  for (const legacy of ["dangerous", "all"]) {
+    const logs: Array<[string, string]> = [];
+    const store = new MemoryStateStore({ approvals: legacy });
+    const bridge = new PippiBridge(new FakeTransport(), store, { onLog: (level, message) => logs.push([level, message]) });
+    await bridge.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+    assert.equal(bridge.config.approvals, "tirith", `${legacy} means the engine now`);
+    assert.ok(
+      logs.some(([, m]) => m.includes(`approvals="${legacy}" is gone`)),
+      `${legacy} should be reported once: ${JSON.stringify(logs)}`,
+    );
+    await bridge.stop();
+  }
+
+  // A value that is not a policy at all is dropped, not guessed at.
+  const junk = new MemoryStateStore({ approvals: "yes please" });
+  const junkBridge = new PippiBridge(new FakeTransport(), junk);
+  await junkBridge.start({ minSnapshotGapMs: 0, keepaliveMs: 60_000, statusPollMs: 60_000 });
+  assert.equal(junkBridge.config.approvals, DEFAULT_POLICY, "an unreadable saved policy keeps the default");
+  await junkBridge.stop();
 });
 
 // --- throughput: prefill / decode speeds -----------------------------------

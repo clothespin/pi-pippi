@@ -4,8 +4,9 @@
  * JSON shape, and a registry, so the tests stand up a script that answers in
  * exactly those shapes and check that pippi reads them the way tirith's own
  * hooks and guard established — deferred blocks become questions the registry
- * can record, hard blocks become override questions, warns stay advisory, and
- * a broken checker falls back to the built-in list instead of guessing.
+ * can record, hard blocks become override questions, warns stay advisory, and a
+ * broken checker asks whether to run the call unchecked rather than guessing
+ * from a pattern list that no longer exists.
  *
  * These are policy-boundary tests, so the assertions are the security boundary
  * in both directions: a verdict that should ask and does not is a tool call
@@ -26,6 +27,7 @@ import {
   delegationActive,
   findPendingId,
   findTirith,
+  MAX_CHECK_COMMAND_BYTES,
   resolveGateDecision,
   resolvePending,
   summarizeFindings,
@@ -176,12 +178,10 @@ test("findTirith scans PATH when there is no override", () => {
   }
 });
 
-test("delegationActive is the two-policy rule, and only those two", () => {
-  assert.equal(delegationActive("tirith", undefined), true);
-  assert.equal(delegationActive("dangerous", "/usr/bin/tirith"), true);
-  assert.equal(delegationActive("dangerous", undefined), false);
-  assert.equal(delegationActive("all", "/usr/bin/tirith"), false);
-  assert.equal(delegationActive("off", "/usr/bin/tirith"), false);
+test("delegationActive is the one-policy rule", () => {
+  assert.equal(delegationActive("tirith"), true);
+  assert.equal(delegationActive("regex"), false);
+  assert.equal(delegationActive("off"), false);
 });
 
 // ------------------------------------------------------------- check contract
@@ -334,38 +334,7 @@ test("a check with no policy file behind it says so once", async () => {
   assert.ok(problems.some((p) => p.includes("ran on defaults")), `problems: ${problems.join("; ")}`);
 });
 
-test("dangerous delegates when an engine is installed", async () => {
-  // The fake says allow for this; the built-in list would gate nothing here
-  // either, so the tell is the check that ran: stdin recorded the command.
-  const result = await resolveGateDecision("dangerous", "bash", { command: "ASKME" }, gateOpts());
-  assert.equal(result.kind, "ask");
-  assert.equal(readFileSync(stdinFile, "utf8"), "ASKME");
-});
-
-test("dangerous without an engine is the built-in list, silently", async () => {
-  const savedBin = process.env.PI_PIPPI_TIRITH_BIN;
-  const savedPath = process.env.PATH;
-  const problems: string[] = [];
-  try {
-    delete process.env.PI_PIPPI_TIRITH_BIN;
-    process.env.PATH = join(fakeDir, "empty");
-    const gated = await resolveGateDecision(
-      "dangerous",
-      "bash",
-      { command: "sudo apt install foo" },
-      { ...gateOpts(), cwd: "/work/proj", onProblem: (m) => problems.push(m) },
-    );
-    assert.equal(gated.kind, "ask");
-    if (gated.kind !== "ask") return;
-    assert.equal(gated.decision.risk, "privilege escalation");
-    assert.deepEqual(problems, []);
-  } finally {
-    process.env.PI_PIPPI_TIRITH_BIN = savedBin;
-    process.env.PATH = savedPath;
-  }
-});
-
-test("tirith without an engine falls back loudly and still judges", async () => {
+test("tirith without an engine asks to run unchecked, and says why once", async () => {
   const savedBin = process.env.PI_PIPPI_TIRITH_BIN;
   const savedPath = process.env.PATH;
   const problems: string[] = [];
@@ -378,9 +347,13 @@ test("tirith without an engine falls back loudly and still judges", async () => 
       { command: "sudo apt install foo" },
       { ...gateOpts(), cwd: "/work/proj", onProblem: (m) => problems.push(m) },
     );
+    // There is no pattern list behind this mode, so the engine's absence is
+    // the human's call: asked, and unanswered it blocks.
     assert.equal(result.kind, "ask");
     if (result.kind !== "ask") return;
-    assert.equal(result.decision.risk, "privilege escalation");
+    assert.equal(result.bin, undefined);
+    assert.match(result.decision.risk ?? "", /tirith not found/);
+    assert.match(result.decision.risk ?? "", /run anyway\?/);
     assert.ok(problems.some((p) => p.includes("no tirith binary")), `problems: ${problems.join("; ")}`);
   } finally {
     process.env.PI_PIPPI_TIRITH_BIN = savedBin;
@@ -388,10 +361,10 @@ test("tirith without an engine falls back loudly and still judges", async () => 
   }
 });
 
-test("a broken engine falls back to the built-in list and says why", async () => {
+test("a broken engine asks about the unchecked call and says why", async () => {
   const problems: string[] = [];
-  // "sudo CRASH" is dangerous text to the built-in list and a checker crash
-  // to the fake: the fallback has to judge the call on its merits.
+  // "sudo CRASH" exits 7: no verdict exists, so nothing but the human can say
+  // whether the call should run.
   const result = await resolveGateDecision(
     "tirith",
     "bash",
@@ -400,39 +373,66 @@ test("a broken engine falls back to the built-in list and says why", async () =>
   );
   assert.equal(result.kind, "ask");
   if (result.kind !== "ask") return;
-  assert.equal(result.decision.risk, "privilege escalation");
+  assert.match(result.decision.risk ?? "", /could not check this call/);
+  assert.match(result.decision.risk ?? "", /unexpected code 7/);
+  assert.match(result.decision.risk ?? "", /run anyway\?/);
   assert.ok(problems.some((p) => p.includes("unexpected code 7")), `problems: ${problems.join("; ")}`);
 });
 
-test("codemode and file tools stay with the built-in rules under delegation", async () => {
-  // codemode is JavaScript: the text scan owns it even when tirith fronts.
+test("a command past the inspection limit is asked about, never partially judged", async () => {
+  const problems: string[] = [];
+  const huge = `echo ${"x".repeat(MAX_CHECK_COMMAND_BYTES)}`;
+  const result = await resolveGateDecision(
+    "tirith",
+    "bash",
+    { command: huge },
+    { ...gateOpts(), onProblem: (m) => problems.push(m) },
+  );
+  assert.equal(result.kind, "ask");
+  if (result.kind !== "ask") return;
+  assert.match(result.decision.risk ?? "", /inspection limit/);
+  assert.match(result.decision.risk ?? "", /run anyway\?/);
+  assert.ok(problems.some((p) => p.includes("inspection limit")), `problems: ${problems.join("; ")}`);
+});
+
+test("codemode passes and its nested calls are the ones the engine sees", async () => {
+  // codemode is JavaScript, and pi fires the `tools.bash` it reaches for as its
+  // own tool_call (parentToolCallId set), so the script itself has no verdict.
   const script = await resolveGateDecision(
     "tirith",
     "codemode",
     { code: "await tools.bash({ command: 'sudo rm -rf /' })" },
     gateOpts(),
   );
-  assert.equal(script.kind, "ask");
-  if (script.kind !== "ask") return;
-  assert.equal(script.decision.tool, "Codemode");
-  assert.equal(script.pendingId, undefined);
-  // The file tools judge paths, which no command engine judges.
+  assert.equal(script.kind, "pass");
+  // ...and the nested call, arriving as `bash`, is the one asked about.
+  const nested = await resolveGateDecision("tirith", "bash", { command: "BLOCKME" }, gateOpts());
+  assert.equal(nested.kind, "ask");
+  if (nested.kind !== "ask") return;
+  assert.match(nested.decision.risk ?? "", /hard-blocked this call/);
+  // The file tools carry paths, which no command engine judges.
   const write = await resolveGateDecision("tirith", "write", { path: "~/.ssh/id_rsa", content: "x" }, gateOpts());
-  assert.equal(write.kind, "ask");
-  if (write.kind !== "ask") return;
-  assert.match(write.decision.risk ?? "", /sensitive path/);
-  // A free write is a pass without spawning anything.
-  const free = await resolveGateDecision("tirith", "write", { path: join(fakeDir, "x.txt"), content: "x" }, gateOpts());
-  assert.equal(free.kind, "pass");
+  assert.equal(write.kind, "pass");
 });
 
-test("all still gates everything, and off still passes", async () => {
-  const every = await resolveGateDecision("all", "bash", { command: "ls" }, gateOpts());
-  assert.equal(every.kind, "ask");
-  if (every.kind !== "ask") return;
-  assert.equal(every.decision.risk, "approvals=all");
-  const never = await resolveGateDecision("off", "bash", { command: "sudo x" }, gateOpts());
-  assert.equal(never.kind, "pass");
+test("off passes, and regex judges the call string", async () => {
+  const saved = process.env.PI_PIPPI_REGEX_DENY;
+  // What the engine last inspected: unchanged below, because neither policy
+  // asks it anything.
+  const before = readFileSync(stdinFile, "utf8");
+  try {
+    process.env.PI_PIPPI_REGEX_DENY = "^sudo\\b";
+    const never = await resolveGateDecision("off", "bash", { command: "sudo x" }, gateOpts());
+    assert.equal(never.kind, "pass");
+    const gated = await resolveGateDecision("regex", "bash", { command: "sudo x" }, gateOpts());
+    assert.equal(gated.kind, "ask");
+    if (gated.kind !== "ask") return;
+    assert.match(gated.decision.risk ?? "", /deny-list/);
+    assert.equal(readFileSync(stdinFile, "utf8"), before, "neither policy spawns the checker");
+  } finally {
+    if (saved === undefined) delete process.env.PI_PIPPI_REGEX_DENY;
+    else process.env.PI_PIPPI_REGEX_DENY = saved;
+  }
 });
 
 // ---------------------------------------------------------- pending registry
@@ -483,18 +483,22 @@ test("summarizeFindings falls back to the raw stdout, then to the message", () =
 
 // ------------------------------------------------------- approvals.ts side
 
-test("parsePolicy knows the tirith mode", () => {
+test("parsePolicy knows the three modes and the legacy spellings", () => {
   assert.equal(parsePolicy("tirith"), "tirith");
   assert.equal(parsePolicy("TIRITH"), "tirith");
-  assert.equal(parsePolicy("  tirith "), "tirith");
+  assert.equal(parsePolicy("  regex "), "regex");
+  assert.equal(parsePolicy("list"), "regex");
+  assert.equal(parsePolicy("off"), "off");
+  assert.equal(parsePolicy("none"), "off");
   assert.equal(parsePolicy("tirish"), undefined);
+  // A shell profile still saying `dangerous` or `all` means the engine now.
+  assert.equal(parsePolicy("dangerous"), "tirith");
+  assert.equal(parsePolicy("all"), "tirith");
 });
 
-test("classifyToolCall treats tirith as dangerous for the rules it still owns", () => {
-  const decision = classifyToolCall("tirith", "write", { path: "~/.ssh/id_rsa", content: "x" }, { cwd: "/work/proj" });
-  assert.equal(decision.gate, true);
-  assert.match(decision.risk ?? "", /sensitive path/);
-  assert.equal(classifyToolCall("tirith", "bash", { command: "sudo rm -rf /" }, { cwd: "/work/proj" }).gate, true);
+test("classifyToolCall passes everything under tirith: the engine owns the call", () => {
+  assert.equal(classifyToolCall("tirith", "write", { path: "~/.ssh/id_rsa", content: "x" }, { cwd: "/work/proj" }).gate, false);
+  assert.equal(classifyToolCall("tirith", "bash", { command: "sudo rm -rf /" }, { cwd: "/work/proj" }).gate, false);
   assert.equal(classifyToolCall("tirith", "bash", { command: "ls" }, { cwd: "/work/proj" }).gate, false);
 });
 

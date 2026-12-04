@@ -71,7 +71,7 @@ From pi:
 | Command | Does |
 | --- | --- |
 | `/pippi status` | link, battery, encryption, tokens, last snapshot |
-| `/pippi approvals <policy>` | which actions ask you: `off` · `dangerous` · `all` · `tirith` |
+| `/pippi approvals <policy>` | which actions ask you: `off` · `tirith` · `regex` |
 | `/pippi tag <name>` | what this window is called on the pet |
 | `/pippi name <pet>` / `/pippi owner <name>` | rename the pet / say whose desk it is |
 | `/pippi push <folder>` | stream a new character pack to the device |

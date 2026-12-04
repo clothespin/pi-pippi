@@ -36,7 +36,7 @@ class Radio {
 const radio = new Radio();
 const bridge = new PippiBridge(radio, new MemoryStateStore(), {});
 await bridge.start({
-  approvals: "all",
+  approvals: "regex",
   approvalTimeoutMs: 300,
   device: "AA:BB:CC:DD:EE:FF",
   claimDir: process.env.PI_PIPPI_CLAIM_DIR,

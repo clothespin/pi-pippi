@@ -124,7 +124,7 @@ test("approvals off suppresses the export even with the link up", async () => {
     undefined,
     "nothing gates when approvals are off; the guard must stay the floor",
   );
-  bridge.config.approvals = "dangerous";
+  bridge.config.approvals = "regex";
   bridge.syncGuardDisarm();
   assert.equal(process.env[GUARD_ENV], "1");
   await bridge.stop();
@@ -193,7 +193,11 @@ async function loadExtension() {
   process.env.PI_PIPPI_TRANSPORT = "null";
   process.env.PI_PIPPI_CLAIM_DIR = mkdtempSync(join(tmpdir(), "guard-disarm-ext-claims-"));
   process.env.PI_PIPPI_STATE_DIR = mkdtempSync(join(tmpdir(), "guard-disarm-ext-state-"));
-  process.env.PI_PIPPI_APPROVALS = "dangerous";
+  process.env.PI_PIPPI_APPROVALS = "regex";
+  // The embedded list is what gates here, so this test has to say what is
+  // dangerous: with the shipped stubs nothing would, and the fall-through
+  // below would be testing nothing.
+  process.env.PI_PIPPI_REGEX_DENY = "\\brm\\s+-[a-z]*r[a-z]*\\b";
   process.env.PI_PIPPI_TIRITH_BIN = "/nonexistent/tirith-for-tests";
   process.env.PI_PIPPI_USAGE_SPEC = "5h=50,7d=25";
   delete process.env.PI_PIPPI_DISABLE;
@@ -240,9 +244,9 @@ test("a gated call that reached no surface fails closed while the guard yields",
 
   await fire("session_start", { reason: "startup" });
 
-  // The command never runs: the handler gates it. `rm -rf` is the pattern the
-  // built-in deny-list exists for, and with the engine pointed at nothing the
-  // built-in list is what decides.
+  // The command never runs: the handler gates it. `rm -rf` is on the test's
+  // own deny-list, and with the engine pointed at nothing the embedded list is
+  // what decides.
   const call = { toolName: "bash", input: { command: "sudo rm -rf /tmp/pippi-flip-target" } };
 
   // No link held: the guard is the floor, so pippi may let pi continue.

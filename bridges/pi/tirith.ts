@@ -1,18 +1,21 @@
 /**
- * Tirith front end: under the delegating approval policies, pippi is a
- * surface for tirith's approval workflow rather than a policy of its own.
+ * Tirith front end: pippi is a surface for tirith's approval workflow rather
+ * than a policy of its own. This module is the whole gate under the default
+ * `approvals=tirith` — there is no second list of rules behind it.
  *
  * Tirith's contract (the same one tirith-guard and the shell hooks use):
  *
  *   tirith check --defer --json --non-interactive --shell posix  (command on stdin)
  *
  *   exit 0  allow           `requires_approval: true` still means "ask a human"
- *   exit 1  block           hard block: a verdict, not a question — passed through
+ *   exit 1  block           hard block: a verdict, not a question — asked as an override
  *   exit 2  warn            advisory; not gated (tirith's own default semantics)
  *   exit 3  ack required    a policy gate that needs a human; asked, no registry
  *   exit 4  deferred        recorded in the pending registry; asked, and the
  *                           answer is recorded back with `tirith pending resolve`
- *   other  checker failure  the caller falls back to the built-in deny-list
+ *   other  checker failure  asked as an override: "the engine could not check
+ *                           this — run anyway?", which an unanswered question
+ *                           turns into a block (PI_PIPPI_ON_TIMEOUT=block)
  *
  * `--defer` is what makes this a front end and not a second gate: a block that
  * needs a human lands in the pending registry (`tirith pending list`) instead
@@ -39,31 +42,39 @@
  *    CRITICAL overrides, blocklist, agent-rule denials). The findings ride
  *    along as the "why", so the override is made knowing what it overrides.
  *    An unanswered question blocks (PI_PIPPI_ON_TIMEOUT=block is the default).
+ *  - The same holds for a failure to reach a verdict. There is no embedded
+ *    pattern list to fall back to — a fixed deny-list was judged too blunt to
+ *    run a session on — so a missing binary, a timeout, an oversized command
+ *    or a malformed verdict is put to the human as its own override question.
+ *    That fails closed on silence and never silently open, which is what an
+ *    engine outage should mean. The first problem is logged; the rest stay
+ *    quiet, because a wedged checker that repeats itself on every tool call
+ *    would bury the session.
  *  - Deferred decisions (exit 4) are recorded in the pending registry, and
  *    the human's answer is recorded back against them; a hard block has no
  *    registry entry, and its override lives in the call's outcome.
  *  - A warn stays advisory, matching tirith's own default and the guard's.
  *    Policies that mean it say `block`, or carry `strict_warn` (exit 3), and
  *    the acknowledgement is asked here.
- *  - Anything the checker cannot answer — missing binary, timeout, malformed
- *    verdict — falls back to the built-in deny-list for that call, so a broken
- *    engine degrades pippi to its old self rather than to no gate at all. The
- *    first problem is logged; the rest stay quiet, because a wedged checker
- *    that repeats itself on every tool call would bury the session.
  *  - A check with no policy file behind it (`policy_path_used: null`) runs on
  *    tirith's defaults, which are looser than the hardened template this
  *    project ships; that is said once, because "the pet stopped asking" is
  *    otherwise indistinguishable from "tirith saw nothing wrong".
  *
- * Only shell-bodied tools are delegated: `bash` and `process` carry a command
- * string, which is the one thing `tirith check` judges. `codemode` scripts are
- * JavaScript and the file tools carry paths — the built-in rules classify those
- * under every policy.
+ * Only shell-bodied tools are checked: `bash` and `process` carry a command
+ * string, which is the one thing `tirith check` judges. A `codemode` script is
+ * not a command, so the script itself passes — but the calls it makes go
+ * through pi's `tool_call` handlers as nested calls (`parentToolCallId` set,
+ * docs/extensions.md "Calling Other Tools"), and each of those is checked here
+ * like one the model issued. File tools carry paths, which no command engine
+ * judges; nothing gates them under `tirith`.
  *
  * Note on tirith-guard: if the pi extension `tirith setup pi-cli` installed is
  * also loaded, it vetoes exactly the approvals this module would ask about (it
  * has no confirmation surface, so exit 1/4 are both blocks to it). A session
- * that wants pippi to front approvals should not also run the guard.
+ * that wants pippi to front approvals should not also run the guard, or should
+ * run the patched copy (`scripts/make-guard-pippi-aware.mjs`) that yields
+ * while this bridge owns the call.
  */
 
 import { spawn } from "node:child_process";
@@ -71,6 +82,9 @@ import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { classifyToolCall, describeToolCall, shellCommandOf, type ApprovalPolicy, type GateDecision } from "./approvals.ts";
+
+/** The risk line for a call the engine could not judge, and why. */
+const UNCHECKED_SUFFIX = " — run anyway?";
 import { errorMessage } from "./bridge.ts";
 import { oneLine, truncateBytes } from "./protocol.ts";
 
@@ -88,7 +102,7 @@ const MAX_CHECK_RESPONSE_BYTES = 16 * 1024 * 1024;
 /**
  * Commands larger than this are not sent to the checker: `tirith check` reads
  * stdin capped at one mebibyte, and a command past the cap is never partially
- * inspected — the caller falls back to the built-in deny-list for it.
+ * inspected — the gate asks about it as an unchecked call instead.
  */
 export const MAX_CHECK_COMMAND_BYTES = 1024 * 1024;
 
@@ -153,16 +167,15 @@ export function findTirith(): string | undefined {
 }
 
 /**
- * Is this approval policy one where an installed tirith fronts the questions?
+ * Does this policy put the engine in charge of the call?
  *
- * `tirith` always delegates (and says so when the binary is missing);
- * `dangerous` — the default — delegates when tirith is installed, which is
- * the point of the integration: with the engine on the machine, its policy is
- * what decides, and the built-in deny-list is the fallback for everywhere the
- * engine cannot reach.
+ * `tirith` — yes, always, and there is nothing behind it: the engine's verdict
+ * is the gate. `regex` and `off` are answered by approvals.ts without ever
+ * asking the engine, so switching the engine off is a config change, not a
+ * reinstall.
  */
-export function delegationActive(policy: ApprovalPolicy, bin: string | undefined): boolean {
-  return policy === "tirith" || (policy === "dangerous" && bin !== undefined);
+export function delegationActive(policy: ApprovalPolicy): boolean {
+  return policy === "tirith";
 }
 
 export interface TirithGateOptions {
@@ -179,11 +192,11 @@ export interface TirithGateOptions {
 /**
  * The one door between a pi tool call and a gate decision.
  *
- * Non-delegating policies are classified by the built-in rules and handed back
- * as pass/ask. Under a delegating policy the shell tools go to tirith (see the
- * module docstring for the verdict mapping); everything else — the file tools,
- * codemode, and every call the engine cannot answer — is classified by the
- * built-in rules, which is what makes the delegation safe to switch on.
+ * `off` and `regex` are answered by the embedded rules and handed back as
+ * pass/ask. Under `tirith` — the default — every shell-bodied call goes to the
+ * engine (see the module docstring for the verdict mapping), and every call the
+ * engine cannot answer is a question rather than a guess: nothing here falls
+ * back to a pattern list, because there is no pattern list any more.
  */
 export async function resolveGateDecision(
   policy: ApprovalPolicy,
@@ -192,36 +205,42 @@ export async function resolveGateDecision(
   options: TirithGateOptions = {},
 ): Promise<TirithGateResult> {
   const builtin = (): TirithGateResult => {
-    const decision = classifyToolCall(
-      policy === "tirith" ? "dangerous" : policy,
-      toolName,
-      input,
-      { cwd: options.cwd },
-    );
+    const decision = classifyToolCall(policy, toolName, input, { cwd: options.cwd });
     return decision.gate ? { kind: "ask", decision } : { kind: "pass" };
   };
 
-  if (policy !== "tirith" && policy !== "dangerous") return builtin();
+  if (!delegationActive(policy)) return builtin();
+  const base = describeToolCall(toolName, input);
+  const ask = (risk: string, extra: { bin?: string; pendingId?: string } = {}): TirithGateResult => ({
+    kind: "ask",
+    decision: { ...base, gate: true, risk },
+    ...extra,
+  });
+
   const bin = findTirith();
-  if (!delegationActive(policy, bin)) return builtin();
-  if (policy === "tirith" && !bin) {
+  if (!bin) {
+    // Not a pass, and not a silent block: the human can still run the call,
+    // from a session that says why the engine was not there. Logged once.
     options.onProblem?.(
-      "approvals=tirith but no tirith binary was found on PATH; " +
-        "the built-in deny-list is judging calls instead (set PI_PIPPI_TIRITH_BIN to point at one)",
+      "approvals=tirith but no tirith binary was found on PATH; every gated call asks whether to " +
+        "run unchecked (install tirith, or set PI_PIPPI_TIRITH_BIN, or /pippi approvals regex)",
     );
-    return builtin();
+    return ask(`tirith not found — the call cannot be checked${UNCHECKED_SUFFIX}`);
   }
 
   const command = shellCommandOf(toolName, input);
-  // codemode, the file tools, and anything without a command string: the
-  // built-in rules are their policy under every mode.
-  if (command === undefined) return builtin();
+  // codemode, the file tools, and anything without a command string: the engine
+  // has nothing to read, so it has no verdict. A codemode script's nested
+  // `tools.bash` calls arrive as their own tool_call and are checked there.
+  if (command === undefined) return { kind: "pass" };
   if (Buffer.byteLength(command, "utf8") > MAX_CHECK_COMMAND_BYTES) {
+    // `tirith check` caps stdin at one mebibyte and never partially inspects,
+    // so the honest answer is "this one went unchecked", asked as a question.
     options.onProblem?.(
       `a gated command exceeded the ${MAX_CHECK_COMMAND_BYTES}-byte inspection limit; ` +
-        "the built-in deny-list judged it instead",
+        "it is asked about unchecked instead of judged by a list",
     );
-    return builtin();
+    return ask(`command larger than the ${MAX_CHECK_COMMAND_BYTES}-byte inspection limit${UNCHECKED_SUFFIX}`, { bin });
   }
 
   const verdict = await checkCommand(bin, command, {
@@ -230,10 +249,13 @@ export async function resolveGateDecision(
     cwd: options.cwd,
   });
   if (verdict.state === "error") {
-    options.onProblem?.(`${verdict.error ?? "tirith check failed"}; the built-in deny-list judged this call instead`);
-    return builtin();
+    // A failure to reach a verdict is not a verdict of "fine", and with no
+    // deny-list behind it there is nothing else to ask: the human answers for
+    // the engine, and silence blocks (PI_PIPPI_ON_TIMEOUT=block).
+    options.onProblem?.(`${verdict.error ?? "tirith check failed"}`);
+    return ask(`tirith could not check this call (${verdict.error ?? "no verdict"})${UNCHECKED_SUFFIX}`, { bin });
   }
-  if (verdict.policyPath === null && bin) {
+  if (verdict.policyPath === null) {
     // Not an error — an observation worth one line: with no policy file the
     // engine runs on defaults, and "the pet stopped asking" should not be a
     // mystery. The hardened template ships with the pi-pippi repo.
@@ -243,29 +265,18 @@ export async function resolveGateDecision(
     );
   }
 
-  const base = describeToolCall(toolName, input);
   switch (verdict.state) {
     case "block":
       // The engine refused to defer this one — and the refusal is still the
       // human's to override, the way a rerun with the bypass env overrides it
       // in the shell. No registry entry exists for it; the override lives in
       // the outcome the gate returns.
-      return {
-        kind: "ask",
-        decision: { ...base, gate: true, risk: `tirith hard-blocked this call: ${verdict.summary} — override?` },
-        bin,
-      };
+      return ask(`tirith hard-blocked this call: ${verdict.summary} — override?`, { bin });
     case "warn":
       // Advisory, by tirith's own semantics; a policy that means it blocks.
       return { kind: "pass" };
-    case "ack": {
-      const decision: GateDecision = {
-        ...base,
-        gate: true,
-        risk: "tirith: warning acknowledgement required by policy",
-      };
-      return { kind: "ask", decision, bin };
-    }
+    case "ack":
+      return ask("tirith: warning acknowledgement required by policy", { bin });
     case "deferred": {
       const pendingId = await findPendingId(bin, command, { timeoutMs: options.timeoutMs });
       if (!pendingId) {
@@ -275,24 +286,12 @@ export async function resolveGateDecision(
             "cannot be recorded against it",
         );
       }
-      const decision: GateDecision = {
-        ...base,
-        gate: true,
-        risk: `${verdict.summary} — deferred, pending review (tirith pending)`,
-      };
-      return { kind: "ask", decision, bin, pendingId };
+      return ask(`${verdict.summary} — deferred, pending review (tirith pending)`, { bin, pendingId });
     }
     default: {
       // allow: the policy's "ask" is the one verdict only a surface that can
       // ask is meaningful for — which is what the pet is.
-      if (verdict.requiresApproval) {
-        const decision: GateDecision = {
-          ...base,
-          gate: true,
-          risk: "tirith: human approval required by policy",
-        };
-        return { kind: "ask", decision, bin };
-      }
+      if (verdict.requiresApproval) return ask("tirith: human approval required by policy", { bin });
       return { kind: "pass" };
     }
   }
@@ -371,7 +370,7 @@ export interface TirithCheckOptions {
  * Run one check and read the verdict, never throwing: every failure mode —
  * spawn, timeout, signal, malformed JSON, unexpected exit code — comes back as
  * `state: "error"` with a message, and it is the caller's policy what an error
- * means (pippi: the built-in deny-list judges that call instead).
+ * means (pippi: the human is asked whether to run the call unchecked).
  *
  * `--defer` is what turns a block that needs a human into a pending-registry
  * entry instead of a verdict enforced here; see the module docstring. The
@@ -437,8 +436,8 @@ function classifyCheck(run: RunResult): TirithVerdict {
   switch (run.code) {
     case 1:
       // A block is a verdict even when its JSON did not survive the wire: the
-      // engine said stop, and a malformed findings list is not a reason to
-      // soften that into an error the built-in list might wave through.
+      // engine said stop, and a malformed findings list only costs the human
+      // the "why" beside the override question, never the question itself.
       return {
         state: "block",
         requiresApproval: false,

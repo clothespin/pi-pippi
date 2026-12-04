@@ -119,7 +119,7 @@ function makeBridge(
         minSnapshotGapMs: 0,
         keepaliveMs: 60_000,
         statusPollMs: 60_000,
-        approvals: "all",
+        approvals: "regex",
         approvalTimeoutMs: 5_000,
         ...overrides,
       });

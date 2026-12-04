@@ -111,7 +111,7 @@ const tick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function started(radio: Radio, extra: Record<string, unknown> = {}): Promise<PippiBridge> {
   const bridge = new PippiBridge(radio, new MemoryStateStore(), {});
   await bridge.start({
-    approvals: "all",
+    approvals: "regex",
     approvalTimeoutMs: 30_000,
     promptLinkGraceMs: 250,
     device: "AA:BB:CC:DD:EE:FF",

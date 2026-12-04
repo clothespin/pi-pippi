@@ -19,6 +19,9 @@
  */
 
 import {
+  DEFAULT_POLICY,
+  isLegacyPolicy,
+  parsePolicy,
   type ApprovalPolicy,
 } from "./approvals.ts";
 import {
@@ -373,7 +376,7 @@ export interface BridgeConfig {
 }
 
 export const DEFAULT_CONFIG: BridgeConfig = {
-  approvals: "dangerous",
+  approvals: DEFAULT_POLICY,
   approvalTimeoutMs: 60_000,
   keepaliveMs: 10_000,
   statusPollMs: 15_000,
@@ -1145,7 +1148,28 @@ export class PippiBridge {
     }
     if (persisted.device && !explicit.has("device")) this.config.device = persisted.device;
     if (persisted.deviceName && !explicit.has("deviceName")) this.config.deviceName = persisted.deviceName;
-    if (persisted.approvals && !explicit.has("approvals")) this.config.approvals = persisted.approvals;
+    if (persisted.approvals && !explicit.has("approvals")) {
+      // A state file written before `dangerous`/`all` were removed names a
+      // policy that no longer exists. Read it through the legacy map -- which
+      // answers with the mode that replaces them -- rather than trusting the
+      // string, and say so once: "which approvals am I running" should not
+      // depend on a value nobody can set any more.
+      const policy = parsePolicy(persisted.approvals);
+      if (policy) {
+        if (isLegacyPolicy(persisted.approvals)) {
+          this.events.onLog?.(
+            "warn",
+            `saved approvals="${persisted.approvals}" is gone; running approvals=${policy} (set it with /pippi approvals off|tirith|regex)`,
+          );
+        }
+        this.config.approvals = policy;
+      } else {
+        this.events.onLog?.(
+          "warn",
+          `saved approvals="${String(persisted.approvals)}" is not a policy; keeping ${this.config.approvals}`,
+        );
+      }
+    }
     if (persisted.enabled !== undefined) this.enabled = persisted.enabled;
     this.dayEpoch = localMidnightEpoch();
     this.tokensToday = persisted.dayEpoch === this.dayEpoch ? (persisted.tokensToday ?? 0) : 0;
