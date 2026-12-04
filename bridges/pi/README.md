@@ -60,7 +60,7 @@ pi -e ./bridges/pi
 /pippi scan                  find pippis (filters by NUS service UUID)
 /pippi connect             → pick one, or: /pippi connect AA:BB:CC:DD:EE:FF
 /pippi status              link, battery, encryption, tokens, last snapshot
-/pippi approvals <policy>  off | dangerous | all
+/pippi approvals <policy>  off | dangerous | all | tirith
 /pippi tag [name]          what this window is called on the pet
 /pippi name <pet>          rename the pet on the device
 /pippi owner [name]        whose desk this is (git user.name by default)
@@ -91,7 +91,106 @@ a sensitive file (`.env`, `.ssh`, `.aws`, `.gnupg`, `.npmrc`, `.netrc`,
 `id_rsa`, `credentials`, shell rc files) or a path that resolves outside the
 workspace. The lists live in `approvals.ts` and are meant to be edited.
 `all` gates every tool call; `off` disables the gate but keeps the pet
-animating.
+animating. When a `tirith` engine is installed, `dangerous` hands the
+shell-command judgement to it instead — see below.
+
+### With Tirith: the pet as approval front end
+
+When a `tirith` binary is on PATH (or `PI_PIPPI_TIRITH_BIN` points at one),
+pippi stops being a policy of its own for `bash` and `process` calls and
+becomes a surface for **tirith's approval workflow**:
+
+1. the call goes to `tirith check --defer --json --non-interactive` (the
+   command on stdin, run in the session's directory so the project's
+   `.tirith/policy.yaml` is the policy in force);
+2. anything the engine wants a human for — an approval rule, a deferred
+   block, an acknowledgement gate, a policy `requires_approval` — is recorded
+   in tirith's pending registry and raised as a question. A rejection the
+   engine refuses to defer (exit 1: CRITICAL overrides, blocklist, agent
+   denials) is raised the same way: a rejection is an **override**, not a wall.
+   In the shell the human overrides one by rerunning with the bypass env; the
+   Pi shape of the same judgement is the gate blocking on the question, with
+   the findings riding along as the "why";
+3. the question is asked on **both surfaces at once** — the pet and pi's
+   terminal dialog — on one clock (`PI_PIPPI_APPROVAL_TIMEOUT`, default 60s):
+   first answer wins, the loser is dismissed. **A**/**B** on the device is
+   recorded back with `tirith pending resolve <id> approve|deny`, so the
+   registry and the audit log show the same decision the buttons made (a hard
+   block has no registry entry; its override lives in the outcome). The
+   resolution is bookkeeping; the allow/block pippi returns to pi is what
+   governs the call;
+4. a warning stays advisory, and a plain allow runs.
+
+The built-in lists keep judging what a command engine cannot: `write`/`edit`/
+patch targets, `codemode` scripts, and every call a missing, broken, or timed-
+out engine could not answer — so the delegation degrades to the old behaviour
+instead of to no gate, and `/pippi status` says which engine is in charge
+(`dangerous (tirith front end: /usr/bin/tirith)`).
+
+**The policy is what decides, so harden it.** Tirith resolves `.tirith/
+policy.yaml` from the working directory only — no upward walk — so each
+project that runs an agent needs its own copy. This repository ships a
+hardened one at [`.tirith/policy.yaml`](../.tirith/policy.yaml): tirith's
+`ai-agent-heavy` template plus the approval families the deny-list above used
+to gate (privilege tools, force push, working-tree discard, broad chmod,
+`.env` destruction, raw-device writes, destructive SQL, infra/cloud destroys,
+cron/launchd removal, the blast and sudo rule families), wired into
+`approval_rules` so they pause on the pet instead of passing or hard-blocking.
+Copy it into a project, merge into any existing file, and check it with
+`tirith policy validate`. Without a policy file tirith runs on its defaults,
+which are looser — `sudo apt install` passes them — and pippi says so once in
+the log, because "the pet stopped asking" should not be a mystery.
+
+**How this coordinates with `tirith-guard`.** Pippi floats between sessions, so
+no window can opt out of an extension statically and both surfaces load
+everywhere. `tirith-guard` — what `tirith setup pi-cli` installs — is a
+veto-only floor with no confirmation surface: every rejection (exit 1),
+deferral (exit 4), acknowledgement gate (exit 3), and `requires_approval`
+verdict is an unconditional `{ block: true }`, and none of its environment
+knobs touch those paths (`TIRITH_HOOK_WARN_ACTION` is warnings only,
+`TIRITH_HOOK_UNRESOLVED_ACTION` is uninspectable vectors only,
+`TIRITH_FAIL_OPEN` is checker errors only — and tirith 0.5.0 has no
+check-level "warn mode" to borrow: `TIRITH=0` is not honored by `check`,
+`--warn-only` changes rendering, not exit codes). With the stock guard
+loaded, neither the pet's approve button nor an override can lift a tirith
+rejection — the veto is not a question.
+
+The bridge closes that gap with a contract, not a fork. While a session holds
+the pippi link **with approvals on**, it exports `PI_PIPPI_GUARD_DISARM=1`;
+on link-loss, displacement by another window, `/pippi off`,
+`/pippi approvals off`, and shutdown the variable is cleared, so the guard is
+the floor again whenever the session is not the one the human is looking at.
+The stock guard ignores the variable. `scripts/make-guard-pippi-aware.mjs`
+adds the early return that honors it — opt-in, marker-checked, idempotent,
+syntax-checked before writing, keeping a one-time `.stock.bak`, and
+re-appliable after `tirith setup pi-cli` refreshes the guard:
+
+    node bridges/pi/scripts/make-guard-pippi-aware.mjs           # user-scope guard
+    node bridges/pi/scripts/make-guard-pippi-aware.mjs --revert  # back to stock
+
+While the variable is set the bridge owns ask-or-block for the session: the
+pet and the terminal race on one clock, a timeout leaves the decision in the
+tirith pending registry, and — the part that matters once the guard has
+yielded — a call that reached no surface at all **fails closed** instead of
+passing with a warning. A session that never held the link keeps the old
+semantics (the guard is the veto floor), which is the answer to "what happens
+when pippi is not claimed": the guard enforces, exactly as before.
+
+Two edges worth knowing. Displacement is noticed when the board or the
+transport says so, so a session that just lost the pet may still carry the
+export for a moment; its next question re-checks the board, re-arms the guard,
+and fails closed in the gap. And the export is inherited by child processes: a
+nested `pi` started from a claimed session also sees the guard yielded, but its
+own bridge reads the same variable and fail-closes on it, so enforcement moves
+to the inner bridge rather than disappearing.
+
+**The policy is merged, not chosen.** Tirith loads the user-global
+`~/.config/tirith/policy.yaml` together with the project's `.tirith/policy.yaml`
+(custom rules from either fire), and reports the global path in
+`policy_path_used` when it exists — so the "ran on defaults" warning stays
+quiet exactly when a global policy is present, even for a project without a
+`.tirith/` file of its own. Harden both, or neither: the project file is what
+travels with the repo; the global one is what covers every other directory.
 
 **Paths are resolved, not string-compared.** `resolve(cwd, target)` plus a
 structural containing check, so `../other-repo/x.ts` gates the same as
@@ -158,6 +257,36 @@ failure logged for every teardown. Same on the radio side -- a claim checks whet
 BlueZ thinks the device is connected before hanging anybody up, and a dial that fails
 backs off (1s to 15s) instead of asking the adapter once a second forever, because a
 pippi that is off will stay off through all of them.
+
+### Questions beyond approvals
+
+The approval plumbing is one instance of a general question framework.
+`bridge.requestQuestion()` asks the human anything, through the same claim,
+queue, device/terminal race, and timeout:
+
+- `confirm` — yes/no, what approvals are, and the wire shape the device was
+  built for (`kind` absent);
+- `select` — a choice among alternatives (at most six; the device cycles them);
+- `number` — a value within bounds (min/max, current value, step, unit).
+
+A tool bridge that wants the pet is then a thin adapter: describe the question,
+hand it `buildLocalPrompt` over the session's `ctx.ui` for the terminal side,
+and act on the typed answer. Device decisions are validated against the open
+question — a `choice` for a confirm, or an index past the end of the list, is
+ignored and logged, and the question stays open rather than being guessed at.
+
+The surfaces are the ones pippi can drive: the pet, and pi's terminal dialogs.
+pi-ask-user's `ask_user` tool cannot be one of them — it is registered
+`exposure: "model-only"`, so only the model may call it, and its `ask:*`
+events are observations, not requests. (Its RPC-mode fallback degrades to the
+same `ctx.ui` primitives the terminal surface already uses, so what it adds is
+the overlay UX, not a new answer path.)
+
+The device draws `select` and `number` from firmware 0.2.0 (REFERENCE.md,
+"Question kinds"); the bridge gates on the version the panel reports and asks
+those kinds in the terminal alone until then, saying so once in the log — a
+list drawn on a panel whose buttons say yes/no is a question nobody can answer
+correctly, and an unknown firmware version is "cannot", not "compatible".
 
 ### Multiple pi sessions
 
@@ -302,9 +431,11 @@ Environment variables (all optional; every one is read at session start):
 | `PI_PIPPI_DISABLE` | — | `1` loads the extension but keeps it off |
 | `PI_PIPPI_TRANSPORT` | `ble` | `ble` \| `simulate` \| `null` |
 | `PI_PIPPI_DEVICE` | saved device | address to auto-connect |
-| `PI_PIPPI_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` |
+| `PI_PIPPI_APPROVALS` | `dangerous` | `off` \| `dangerous` \| `all` \| `tirith` |
 | `PI_PIPPI_APPROVAL_TIMEOUT` | `60` | seconds; `0` waits forever |
 | `PI_PIPPI_ON_TIMEOUT` | `block` | `block` \| `allow` |
+| `PI_PIPPI_TIRITH_BIN` | first `tirith` on PATH | which engine the Tirith front end asks (`tirith` mode and the auto-delegating `dangerous`) |
+| `PI_PIPPI_TIRITH_TIMEOUT` | `10` | seconds per check; the built-in list judges the call if it fires |
 | `PI_PIPPI_RECLAIM` | `120` | seconds to chase a pippi that dropped by itself; `0` never chases |
 | `PI_PIPPI_CLAIM_DIR` | `/tmp/pi-pippi-claims` | the claim board: who may take the pippi, by whose keystroke, newest stamp wins. Two windows must share one directory, so relocate it together with `PI_PIPPI_STATE_DIR` if you relocate that |
 | `PI_PIPPI_OWNER` | git user, else `$USER` | shown by the `owner` command |

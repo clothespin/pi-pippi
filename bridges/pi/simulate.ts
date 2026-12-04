@@ -23,6 +23,12 @@ export interface SimTransportOptions {
   autoDelayMs?: number;
   address?: string;
   name?: string;
+  /**
+   * The firmware version the stand-in reports in its status ack. Absent is the
+   * common case — a panel that has never answered for a version is "unknown",
+   * which the bridge treats as "cannot render question kinds".
+   */
+  version?: string;
   wireLogPath?: string;
   log?: (level: "info" | "warn", message: string) => void;
 }
@@ -45,21 +51,27 @@ class FakePippi {
   private readonly autoDecision: string | undefined;
   private readonly autoDelayMs: number;
   private readonly emitLine: (line: Record<string, unknown>) => void;
+  private readonly version: string | undefined;
 
   constructor(
     autoDecision: string | undefined,
     autoDelayMs: number,
     emitLine: (line: Record<string, unknown>) => void,
+    version: string | undefined,
   ) {
     this.autoDecision = autoDecision;
     this.autoDelayMs = autoDelayMs;
     this.emitLine = emitLine;
+    this.version = version;
   }
 
   private status(): Record<string, unknown> {
     this.up += 1;
     return {
       name: this.name,
+      // A real panel answers its firmware version here (version.h); the bridge's
+      // question-kind gate reads it, and a stand-in that never says is "unknown".
+      ...(this.version === undefined ? {} : { version: this.version }),
       owner: "Sim",
       sec: this.secure,
       bat: { pct: 87, mV: 4012, mA: -120, usb: true },
@@ -192,6 +204,7 @@ export class SimTransport extends ListenerBase implements BridgeTransport {
         this.tap.record("rx", JSON.stringify(line));
         this.emit({ type: "line", line });
       },
+      options.version,
     );
   }
 

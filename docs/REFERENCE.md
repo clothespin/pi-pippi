@@ -117,7 +117,7 @@ keepalive every 10 seconds:
 | `usage`        | Optional. Provider allowance and balance, one meter per counter — see below       |
 | `provider`     | Optional. Who is answering, as a badge key: lower case, no punctuation, at most 15 bytes. The device draws that provider's mark beside the pet, or a square coloured from a hash of the key with the key's initial on it when it has no mark for it. Absent means no provider and clears the badge — it does not mean "unchanged", any more than an absent `prompt` means the last question is still being asked |
 | `time`         | Optional. `[epoch_sec, tz_offset_sec]`. Sets the panel's clock, and nothing else: a snapshot carrying `time` is applied and returns, which is why a bridge may send that one key on its own |
-| `prompt`       | Only present when a permission decision is needed. The `id` is what you echo back |
+| `prompt`       | Only present when a question needs a decision. The `id` is what you echo back; the optional `kind` field and its payload say what kind of question it is — see Question kinds below |
 
 A few useful derived signals: `running > 0` means at least one session is
 actively generating, `waiting > 0` means a permission prompt is blocking,
@@ -172,6 +172,39 @@ sends no tag, or one that sanitizes to nothing, gets an approval line exactly as
 it looked before the field existed. Nothing about the decision depends on it, and
 two sessions showing the same tag is a labeling problem, not a protocol one.
 
+### Question kinds
+
+A `prompt` is a question, and the protocol has three kinds of them. The first is
+the original: an approval, yes/no. The other two let a bridge ask the human at
+the pet for anything it would otherwise ask in a terminal — a choice among
+alternatives, or a number.
+
+```json
+{ "prompt": { "id": "req_abc123", "tool": "Bash", "hint": "rm -rf /tmp/foo", "tag": "m5sta" } }
+{ "prompt": { "id": "req_def456", "kind": "select", "tool": "Tirith", "hint": "sudo apt install foo", "options": ["Approve", "Deny"] } }
+{ "prompt": { "id": "req_ghi789", "kind": "number", "tool": "Retries", "hint": "how many attempts?", "min": 1, "max": 10, "value": 3, "step": 1, "unit": "tries" } }
+```
+
+- **`kind` absent is `confirm`** — the approval shape, byte for byte what the
+  protocol was before kinds existed. A v1 bridge and v1 firmware keep working
+  untouched, and a bridge that only ever asks yes/no never sends the field.
+- **`select`** carries `options`: the alternatives in cycle order, at most 6 of
+  them, each at most 24 bytes (a bridge clamps before sending; a list of one is
+  a statement, not a question, and degrades to a confirm). `defaultIndex` is
+  optional and 0-based: where the cursor starts.
+- **`number`** carries `min`, `max`, `value` (the current setting), `step`
+  (integer, ≥ 1), and an optional `unit` of at most 8 bytes drawn beside the
+  value. The device steps the value; a fraction is a slider the panel cannot
+  represent yet.
+
+**Firmware gate:** drawing a `select` or a `number` and answering it with
+`choice`/`value` requires firmware **0.2.0+**. The pi bridge gates on the
+version the panel reports in its status ack and asks those questions in the
+terminal instead of sending them to a panel that cannot cycle them; an unknown
+version is "cannot", not "compatible". Bridges for other agents should do the
+same — a list drawn on a panel whose buttons say yes/no is a question nobody
+can answer correctly.
+
 If you don't receive a snapshot for ~30 seconds, treat the connection as
 dead.
 
@@ -204,6 +237,37 @@ When `prompt` is present, your device can return a response. Send one of:
 The `id` must match `prompt.id` exactly. The bridge forwards this to the
 agent's permission subsystem: `"once"` approves the tool call, `"deny"`
 rejects it.
+
+
+A `select` question is answered with the option the human settled on, and a
+`number` question with the value they settled on:
+
+```json
+{"cmd":"permission","id":"req_def456","decision":"choice","index":1}
+{"cmd":"permission","id":"req_ghi789","decision":"value","value":7}
+```
+
+`index` is 0-based over the `options` array the bridge sent (the clamped one —
+an index past its end is ignored, not wrapped). `value` is read as a number and
+clamped into the question's `min`/`max`. A decision that does not fit the open
+question's kind — a `choice` for a confirm, an index past the list — is ignored
+and the question stays open: a press that vanishes silently is worse than a late
+one, so the bridge logs it.
+
+Button semantics for firmware, on top of the existing NEXT/ACT vocabulary
+(BtnA = NEXT, BtnB = ACT, and the Core2's third button and touch follow the same
+mapping):
+
+- **confirm**: NEXT answers `once`, ACT answers `deny` — unchanged.
+- **select**: NEXT cycles the highlighted option (wrapping), ACT answers the
+  highlighted one with `choice`. The screen draws `i/N` beside the option so the
+  human knows which press they are making.
+- **number**: NEXT steps the value up by `step` (wrapping from `max` to `min`),
+  ACT answers with `value`. A long-press of NEXT stepping down is the natural
+  third direction where the board has the gesture.
+
+The prompt's own timeout still settles the question on the bridge's schedule:
+an unanswered question ends as unanswered, on the device and in the bridge alike.
 
 ## One-shot on connect
 

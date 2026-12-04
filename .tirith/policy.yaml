@@ -1,0 +1,271 @@
+# Tirith security policy — hardened for the pippi approval front end.
+#
+# Base: tirith's "ai-agent-heavy" template, extended with the approval
+# families that pi-pippi's built-in deny-list used to gate (bridges/pi/
+# approvals.ts), so that `approvals: tirith` asks about the same commands it
+# always did — through tirith's approval queue, answered on the pippi device.
+#
+# Install: copy to <project>/.tirith/policy.yaml. Tirith resolves the policy
+# from the working directory only (no upward walk), so every project that runs
+# an agent needs its own copy; merge into an existing file rather than
+# overwriting. `tirith policy validate` and `tirith rule validate` check it.
+
+# Fail mode: "open" — an internal tirith error should not wedge an agent
+# mid-task. (pippi additionally falls back to its built-in deny-list when a
+# check errors, so an open fail mode is not a silent hole.)
+fail_mode: open
+
+# Paranoia level 3 (template): agents paste and run far more untrusted input
+# than a human, so detection is turned up.
+paranoia: 3
+
+# No env bypass, interactive or not: an agent-heavy project opts into hardened
+# defaults. Set allow_bypass_env: true yourself for a local human escape hatch.
+allow_bypass_env: false
+allow_bypass_env_noninteractive: false
+
+# Warn findings require explicit acknowledgement (exit 3), which pippi surfaces
+# as an acknowledge question on the device.
+strict_warn: true
+
+# MCP gateway posture: "secure" (template) — only relevant when running
+# `tirith gateway run`; fills unset knobs with hardened defaults.
+gateway_profile: secure
+
+# Escalate remote-execution and Docker-registry rules (template).
+severity_overrides:
+  curl_pipe_shell: CRITICAL
+  wget_pipe_shell: CRITICAL
+  httpie_pipe_shell: CRITICAL
+  xh_pipe_shell: CRITICAL
+  pipe_to_interpreter: HIGH
+  shortened_url: HIGH
+  docker_untrusted_registry: HIGH
+
+# Commands matching these rules pause for human approval before they run.
+#
+# Non-interactively (how tirith-guard, pippi, and CI invoke `tirith check`)
+# the pause is a hard block — unless the caller passes --defer, which records
+# it in the pending registry (`tirith pending list`) instead. pippi runs checks
+# with --defer, so everything listed here becomes a question on the pet, and
+# the A/B buttons resolve it with `tirith pending resolve <id> approve|deny`.
+# `fallback` is what applies when nobody answers in time.
+#
+# Deliberately absent: malicious-behavior families (reverse_shell,
+# data_exfiltration, threat_* hits). They are not listed because a judgment
+# call is not what they deserve — but note that under a caller passing
+# --defer (pippi does) they still arrive as pending questions rather than
+# hard blocks; the blocklist and agent_rules are the knobs for "never, even
+# as a question".
+approval_rules:
+  - rule_ids:
+      # Pipe-to-shell family (template).
+      - curl_pipe_shell
+      - wget_pipe_shell
+      - httpie_pipe_shell
+      - xh_pipe_shell
+      - pipe_to_interpreter
+      # Destructive-command (blast) family: the recursive-delete and
+      # system-path-write questions the built-in deny-list used to ask, now
+      # repo-aware (a delete inside the workspace is not "outside the repo").
+      - blast_writes_system_path
+      - blast_deletes_outside_repo
+      - blast_find_delete
+      - blast_rsync_delete
+      - blast_empty_var_glob
+      - blast_large_file_count
+      - blast_symlink_traversal
+      # Privilege escalation.
+      - sudo_shell_spawn
+      - sudo_tee_system_file
+      - sudo_download_install
+      - sudo_recursive_perms_broad_path
+      - sudo_env_preserve_sensitive
+      # Persistence: rc files, cron, launch agents, authorized_keys.
+      - persistence_shell_rc_modified
+      - persistence_crontab_modified
+      - persistence_launch_agent_added
+      - persistence_authorized_keys_new_entry
+      # Container boundary.
+      - docker_run_privileged
+      # Every custom rule below is approval-shaped by construction; this is the
+      # built-in rule ID their findings carry (the specific rule is in the
+      # finding's custom_rule_id field).
+      - custom_rule_match
+    timeout_secs: 120
+    fallback: block
+
+# ---------------------------------------------------------------------------
+# Custom rules: the built-in deny-list categories tirith has no built-in rule
+# for, ported from pi-pippi's approvals.ts so the front end asks about the same
+# things it always did. All are exec-context, high severity, and approval-shaped
+# (custom_rule_match above): a human decides, on the device.
+#
+# Narrower than the legacy list in two places, on purpose:
+#  - system-path writes are gated on *redirects* into /etc, /usr, /bin, /sbin
+#    (the legacy pattern gated any command merely mentioning those paths, which
+#    prompted on `ls /usr/bin`); destructive writes are the blast rules above.
+#  - .env gating covers destructive access (rm/mv/shred/chmod/chown/redirect),
+#    not reads: agents read .env to debug, and the legacy pattern's verb order
+#    did not reliably catch `rm .env` anyway.
+# ---------------------------------------------------------------------------
+custom_rules:
+  - id: pippi_privilege_tool
+    title: Privilege escalation tool invocation
+    pattern: '\b(sudo|doas|pkexec)\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_git_force_push
+    title: Git force push
+    pattern: '\bgit\s+push\b[^;&|]*\s(-f|--force)(\s|$|;)'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_git_discard
+    title: Git discard of working-tree changes
+    pattern: '\bgit\s+(reset|clean|checkout)\b[^;&|]*(--hard\b|--force\b|(^\s|[\s])-(f|fd|df|fdx|D|F)(\s|$|;))'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_chmod_broad
+    title: Broad permission change
+    pattern: '\bchmod\b[^;&|]*(-R\b|777)'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_chown_recursive
+    title: Recursive ownership change
+    pattern: '\bchown\b[^;&|]*-R\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_env_file_touch
+    title: Destructive access to a .env file
+    pattern: '(\b(rm|mv|shred|chmod|chown)\b[^;&|]*\.env([^.\w]|$)|\.env([^.\w]|$)[^;&|]*\b(rm|mv|shred)\b|[>>]\s*\.env([^.\w]|$))'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_system_path_write
+    title: Redirect write to a system path
+    pattern: '[>>]\s*/(etc|usr|bin|sbin|System|Library)\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_dd_raw_device
+    title: Raw device write with dd
+    pattern: '\bdd\b[^|;&]*\bof=/dev/'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_mkfs
+    title: Format filesystem
+    pattern: '\bmkfs(\.\w+)?\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_power_state
+    title: Power state change
+    pattern: '\b(shutdown|reboot|poweroff|halt)\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_kill_init
+    title: Kill init
+    pattern: '\bkill\s+(-9\s+)?-?1\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_fork_bomb
+    title: Fork bomb
+    pattern: ':\(\)\s*\{.*\|.*\};\s*:'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_destructive_sql
+    title: Destructive SQL
+    # Slightly wider than the legacy pattern (DROP/DELETE/TRUNCATE + TABLE/DATABASE):
+    # `DELETE FROM t` empties a table, which is the same question.
+    pattern: '(?i)\b(drop\s+(table|database|schema)|delete\s+from|truncate\s+(table|database)?)\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_infra_change
+    title: Infrastructure apply or destroy
+    pattern: '\b(kubectl|terraform|helm)\b[^;&|]*\b(apply|delete|destroy|rollback)\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_cloud_destroy
+    title: Cloud resource destruction
+    pattern: '\baws\b[^;&|]*\b(delete|remove|terminate)\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_cron_removal
+    title: Crontab removal
+    pattern: '\bcrontab\b[^;&|]*\s-r\b'
+    severity: high
+    context:
+      - exec
+
+  - id: pippi_launchctl_removal
+    title: Launchctl service removal
+    pattern: '\blaunchctl\s+(unload|remove|bootout)\b'
+    severity: high
+    context:
+      - exec
+
+# URL / host patterns that always pass analysis. Keep this list tight — an
+# over-broad allowlist lets an agent route around tirith.
+allowlist: []
+
+# URL / host patterns that are always blocked (overrides allowlist).
+blocklist: []
+
+# Escalation (template): upgrade to a block when flagged work keeps coming back.
+escalation:
+  - trigger: repeat_count
+    rule_ids:
+      - curl_pipe_shell
+      - wget_pipe_shell
+      - httpie_pipe_shell
+      - xh_pipe_shell
+      - pipe_to_interpreter
+      - pip_url_install
+      - npm_url_install
+      - package_script_dangerous
+      - package_policy_unknown_package_with_install_scripts
+      - git_typosquat
+      - threat_package_typosquat
+      - package_policy_typosquat_distance
+      - package_dependency_confusion
+      - credential_file_sweep
+      - sensitive_env_export
+      - data_exfiltration
+      - high_entropy_secret
+      - private_key_exposed
+      - credential_in_text
+      - docker_untrusted_registry
+      - base64_decode_execute
+    threshold: 5
+    window_minutes: 60
+    action: block
+  - trigger: multi_medium
+    min_findings: 3
+    action: block

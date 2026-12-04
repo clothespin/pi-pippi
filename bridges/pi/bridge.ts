@@ -24,9 +24,12 @@ import {
 import {
   type PermissionDecision,
   type Phase,
+  type Prompt,
+  type PromptKind,
   type Snapshot,
   type TurnEvent,
   type UsageInfo,
+  clampPrompt,
   clampSnapshot,
   compareVersions,
   encodeLine,
@@ -38,8 +41,8 @@ import {
   timeSync,
   truncateBytes,
   MAX_ENTRIES,
-  MAX_PROMPT_HINT_BYTES,
   MIN_FIRMWARE_VERSION,
+  QUESTION_KINDS_MIN_FIRMWARE,
 } from "./protocol.ts";
 import { ClaimBoard, type Verdict } from "./claims.ts";
 import type { BridgeTransport, ScanResult, TransportState } from "./transport.ts";
@@ -47,6 +50,200 @@ import type { BridgeTransport, ScanResult, TransportState } from "./transport.ts
 export type { ApprovalPolicy };
 
 export type ApprovalOutcome = "once" | "deny" | "timeout" | "unavailable";
+
+/**
+ * The general question vocabulary: the approval plumbing is one instance of
+ * it. A tool bridge asks whatever it needs answered — yes/no, a choice among
+ * alternatives, a number — through `requestQuestion`, and the same claim,
+ * queue, device/terminal race, and timeout settle the answer. `confirm` is
+ * the approval shape; on the wire it stays the absent `kind` (protocol.ts),
+ * so nothing about approvals changed for the device.
+ */
+export type QuestionKind = PromptKind;
+
+export type QuestionAnswer =
+  | { kind: "confirm"; approved: boolean }
+  | { kind: "select"; index: number }
+  | { kind: "number"; value: number };
+
+export type QuestionResult =
+  | { outcome: "answered"; answer: QuestionAnswer }
+  | { outcome: "timeout" }
+  | { outcome: "unavailable"; why?: string };
+
+export interface QuestionRequest {
+  /** Defaults to "confirm". */
+  kind?: QuestionKind;
+  /** Short label: the device's tool line (19 bytes) and the terminal title seed. */
+  tool: string;
+  /** One line: the device's hint (43 bytes) and the terminal message seed. */
+  hint: string;
+  /** Terminal-only second paragraph; the device never sees it. */
+  detail?: string;
+  /** The confirm "Why:" line — what the question is about. Terminal only. */
+  risk?: string;
+  /** `select`: the alternatives, clamped to what the device can cycle. */
+  options?: string[];
+  /** `select`: where the device's cursor starts. */
+  defaultIndex?: number;
+  /** `number`: bounds, current value, integer increment, short unit suffix. */
+  min?: number;
+  max?: number;
+  value?: number;
+  step?: number;
+  unit?: string;
+  /** Explicit terminal title; the default is kind-shaped. */
+  title?: string;
+  id?: string;
+  /** Abandoned question — resolves as "unavailable". */
+  signal?: AbortSignal;
+  /**
+   * Terminal dialog raced against the device (confirm), or asked alone when
+   * the firmware cannot render the kind. First answer wins; the loser is
+   * dismissed via the abort signal. Resolve null for "dismissed without an
+   * answer" so neither side invents a decision.
+   */
+  localPrompt?: (signal: AbortSignal) => Promise<QuestionAnswer | null>;
+}
+
+/** The slice of pi's UI the terminal dialogs need; `ctx.ui` is one. */
+export interface PromptUi {
+  confirm(title: string, message: string, opts?: { signal?: AbortSignal }): Promise<boolean | undefined>;
+  select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+  input(title: string, placeholder: string, opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+}
+
+/**
+ * The default terminal dialog for a question, so a tool bridge that wants
+ * pippi's terminal fallback does not write one: `confirm` for a confirm
+ * (dismissal counts as a refusal, the way approvals always did), `select` for
+ * a choice, `input` for a number — parsed, and clamped into the range rather
+ * than thrown away.
+ *
+ * `deviceVisible` says whether the pet is showing the same question: the
+ * confirm message quotes the device's buttons only when it is.
+ */
+export function buildLocalPrompt(
+  ui: PromptUi,
+  request: QuestionRequest,
+  deviceVisible: boolean,
+): (signal: AbortSignal) => Promise<QuestionAnswer | null> {
+  const kind = request.kind ?? "confirm";
+  return async (signal) => {
+    try {
+      if (kind === "select") {
+        const options = request.options ?? [];
+        if (options.length === 0) return null;
+        const title = request.title ?? questionTitle(request);
+        const choice = await ui.select(title, options, { signal });
+        if (choice === undefined || choice === null) return null;
+        const index = options.indexOf(choice);
+        return index < 0 ? null : { kind: "select", index };
+      }
+      if (kind === "number") {
+        const title = request.title ?? questionTitle(request);
+        const text = await ui.input(title, numberPlaceholder(request), { signal });
+        if (text === undefined || text === null) return null;
+        const parsed = Number(text.trim());
+        if (!Number.isFinite(parsed)) return null;
+        return { kind: "number", value: clampToRange(parsed, request.min, request.max) };
+      }
+      const title = request.title ?? `Allow ${request.tool}?`;
+      const message = [
+        request.hint,
+        request.risk === undefined ? undefined : `Why: ${request.risk}`,
+        request.detail,
+        deviceVisible ? "The pippi device shows the same prompt: A approves, B denies." : undefined,
+      ]
+        .filter((part): part is string => !!part)
+        .join("\n\n");
+      const answer = await ui.confirm(title, message, { signal });
+      // Dismiss and refusal are the same answer here, as they always were:
+      // Escape on a confirm is a no, and when the device answers first the
+      // race settles the question and this dismissal is a no-op.
+      return { kind: "confirm", approved: answer === true };
+    } catch {
+      return null;
+    }
+  };
+}
+
+function questionTitle(request: QuestionRequest): string {
+  return request.hint ? `${request.tool}: ${request.hint}` : request.tool;
+}
+
+function numberPlaceholder(request: QuestionRequest): string {
+  const parts: string[] = [];
+  if (request.value !== undefined) parts.push(String(request.value));
+  else if (request.min !== undefined) parts.push(String(request.min));
+  if (request.min !== undefined && request.max !== undefined) parts.push(`${request.min}–${request.max}`);
+  if (request.unit) parts.push(request.unit);
+  return parts.join(" · ");
+}
+
+function clampToRange(value: number, min: number | undefined, max: number | undefined): number {
+  const lo = min ?? Number.NEGATIVE_INFINITY;
+  const hi = max ?? Number.POSITIVE_INFINITY;
+  return Math.round(Math.min(hi, Math.max(lo, value)));
+}
+
+/**
+ * A device decision, read against the question that is actually open. An
+ * answer that does not fit the kind — a `choice` for a confirm, an index past
+ * the end of the list — is null: the question stays open and the log says
+ * what came in, because a button press that vanishes silently is the one
+ * thing this path may not do.
+ */
+function decodeDeviceDecision(decision: PermissionDecision, prompt: Prompt): QuestionAnswer | null {
+  const kind = prompt.kind ?? "confirm";
+  if (kind === "select") {
+    if (decision.decision !== "choice") return null;
+    const count = prompt.options?.length ?? 0;
+    const index = decision.index;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= count) return null;
+    return { kind: "select", index };
+  }
+  if (kind === "number") {
+    if (decision.decision !== "value") return null;
+    if (typeof decision.value !== "number" || !Number.isFinite(decision.value)) return null;
+    return { kind: "number", value: clampToRange(decision.value, prompt.min, prompt.max) };
+  }
+  if (decision.decision === "once") return { kind: "confirm", approved: true };
+  if (decision.decision === "deny") return { kind: "confirm", approved: false };
+  return null;
+}
+
+/** A terminal answer, read against the kind that was asked. Same rule: no guessing. */
+function decodeQuestionAnswer(answer: QuestionAnswer, prompt: Prompt): QuestionAnswer | null {
+  const kind = prompt.kind ?? "confirm";
+  if (answer.kind !== kind) return null;
+  if (kind === "select") {
+    const count = prompt.options?.length ?? 0;
+    if (!Number.isInteger(answer.index) || answer.index < 0 || answer.index >= count) return null;
+  }
+  if (kind === "number" && !Number.isFinite(answer.value)) return null;
+  return answer;
+}
+
+function describeQuestionAnswer(answer: QuestionAnswer): string {
+  if (answer.kind === "confirm") return answer.approved ? "once" : "deny";
+  if (answer.kind === "select") return `choice ${answer.index}`;
+  return `value ${answer.value}`;
+}
+
+function describeQuestionResult(result: QuestionResult): string {
+  if (result.outcome === "answered") return describeQuestionAnswer(result.answer);
+  return result.outcome;
+}
+
+function mapApprovalOutcome(result: QuestionResult): ApprovalOutcome {
+  if (result.outcome === "timeout") return "timeout";
+  if (result.outcome === "unavailable") return "unavailable";
+  const answer = result.answer;
+  // A confirm question settled by anything other than a confirm answer is a
+  // bug somewhere upstream; fail closed rather than guess which button it was.
+  return answer.kind === "confirm" ? (answer.approved ? "once" : "deny") : "deny";
+}
 
 export interface PersistedState {
   /** Address (or advertised name) of the device to reconnect to. */
@@ -337,9 +534,9 @@ export class PippiBridge {
   private dayEpoch = localMidnightEpoch();
   private activePrompt?: {
     id: string;
-    tool: string;
-    hint: string;
-    resolve: (outcome: ApprovalOutcome) => void;
+    /** The clamped question, as it went (or will go) to the device. */
+    prompt: Prompt;
+    resolve: (result: QuestionResult) => void;
   };
   /**
    * The last approval this session closed, as `<id> → <outcome> (<why>)`.
@@ -511,8 +708,9 @@ export class PippiBridge {
     const wasOpen = this.sessionOpen;
     this.sessionOpen = false;
     this.endReclaim();
+    this.setGuardDisarm(false);
     this.stopTimers();
-    this.rejectActivePrompt("unavailable", "this session is closing");
+    this.rejectActivePrompt("this session is closing");
     if (wasOpen && this.connected) {
       // Say goodbye. A total:0 snapshot tells the pet the session closed now,
       // instead of leaving it on "busy" until its ~30s snapshot timeout.
@@ -531,10 +729,14 @@ export class PippiBridge {
     this.store.save({ enabled });
     if (!enabled) {
       this.endReclaim();
+      this.setGuardDisarm(false);
       void this.transport.close().catch(() => undefined);
       this.stopTimers();
     } else {
       this.startTimers();
+      // Re-derive on re-enable too: the link may have been up the whole time
+      // while the bridge was off, and the export should say what is true now.
+      this.syncGuardDisarm();
       // Enabling is a human decision, so it is what dates the claim -- but the claim
       // is what the rest of this is for, so a stamp that fails stops it here.
       if (this.stampClaim()) void this.connect();
@@ -557,6 +759,7 @@ export class PippiBridge {
     if (!this.sessionOpen) return;
     this.endReclaim();
     this.displaced = true;
+    this.setGuardDisarm(false);
     this.events.onLog?.(
       "warn",
       `pid ${holder ?? "?"} claimed the pippi in another window; press Enter here to take it back`,
@@ -599,6 +802,43 @@ export class PippiBridge {
    */
   get fought(): boolean {
     return this.displaced;
+  }
+
+  /**
+   * True while this session holds the pippi link with approvals on: the span in
+   * which the bridge, not the guard, is the session's enforcement point. The
+   * truth lives in the environment (`PI_PIPPI_GUARD_DISARM=1`) so every consumer
+   * sees the same fact: a claim-aware tirith-guard
+   * (scripts/make-guard-pippi-aware.mjs) stands down on it, and a nested pi that
+   * inherits it fail-closes on its own bridge rather than silently inheriting a
+   * disarmed guard. The stock guard ignores the variable, so exporting it changes
+   * nothing until the patch is applied.
+   */
+  get guardDisarmed(): boolean {
+    return process.env.PI_PIPPI_GUARD_DISARM === "1";
+  }
+
+  /**
+   * Re-derive the export from the three things that make this session the
+   * surface: the link, the bridge, and approvals not being off. Called on the
+   * transitions (link up/down, displacement, enable/disable) and after
+   * `/pippi approvals ...`, because turning approvals off does not drop the
+   * link -- and a patched guard must not stay yielded while nothing else gates.
+   */
+  syncGuardDisarm(): void {
+    this.setGuardDisarm(this.connected && this.enabled && this.config.approvals !== "off");
+  }
+
+  private setGuardDisarm(on: boolean): void {
+    if (this.guardDisarmed === on) return;
+    if (on) process.env.PI_PIPPI_GUARD_DISARM = "1";
+    else delete process.env.PI_PIPPI_GUARD_DISARM;
+    this.events.onLog?.(
+      "info",
+      on
+        ? "this session holds the pippi with approvals on; PI_PIPPI_GUARD_DISARM=1 exported (a patched tirith-guard yields, the bridge owns approvals)"
+        : "PI_PIPPI_GUARD_DISARM cleared; the tirith guard is the floor for this session again",
+    );
   }
 
   get state(): TransportState {
@@ -930,13 +1170,11 @@ export class PippiBridge {
 
   buildSnapshot(): Snapshot {
     this.rolloverDay();
+    // The clamped question as asked, plus the asking session's label. The kind
+    // and its payload ride only when they are not the wire default (see
+    // protocol.ts), which clampSnapshot enforces a second time.
     const prompt = this.activePrompt
-      ? {
-          id: this.activePrompt.id,
-          tool: this.activePrompt.tool,
-          hint: this.activePrompt.hint,
-          tag: this.config.tag,
-        }
+      ? { ...this.activePrompt.prompt, tag: this.config.tag }
       : undefined;
     return clampSnapshot({
       total: this.sessionOpen ? 1 : 0,
@@ -980,7 +1218,7 @@ export class PippiBridge {
   }
 
   private summaryLine(): string {
-    if (this.activePrompt) return `approve: ${this.activePrompt.tool}`;
+    if (this.activePrompt) return `approve: ${this.activePrompt.prompt.tool}`;
     if (this.uiPrompt) return truncateBytes(`needs ${this.uiPromptLabel || "input"}`, 23);
     if (this.running) return this.lastActivity ? `busy: ${this.lastActivity}` : "busy";
     if (this.completed) return "done";
@@ -1086,6 +1324,7 @@ export class PippiBridge {
       this.claimFailedAt = 0;
       this.lastClaimError = "";
       this.displaced = false;
+      this.syncGuardDisarm();
       this.noteReclaimed();
       // One-shot on connect: time sync then owner (REFERENCE.md).
       this.transport.write(encodeLine(timeSync()));
@@ -1097,6 +1336,7 @@ export class PippiBridge {
     } else {
       const wasUp = this.linkUp;
       this.linkUp = false;
+      this.setGuardDisarm(false);
       if (wasUp && this.enabled) {
         // The pet is gone, and the two ways that happens are indistinguishable
         // from here: the human took it to another window, or the pippi fell over.
@@ -1150,6 +1390,7 @@ export class PippiBridge {
     const verdict = this.board.check();
     if (verdict.allowed) return true;
     this.displaced = true;
+    this.setGuardDisarm(false);
     this.events.onLog?.("warn", this.boardReason(verdict));
     return false;
   }
@@ -1325,9 +1566,22 @@ export class PippiBridge {
         );
         return;
       }
-      const outcome = decision.decision === "once" ? "once" : "deny";
-      this.events.onLog?.("info", `${decision.id} answered ${outcome} on the pippi`);
-      active.resolve(outcome);
+      const answer = decodeDeviceDecision(decision, active.prompt);
+      if (answer === null) {
+        // A press that vanishes silently is the one thing this branch may not do:
+        // the question is still open, and the log says what came in and why it
+        // could not be used.
+        this.events.onLog?.(
+          "error",
+          `the pippi answered ${decision.id} with decision ${JSON.stringify(String(decision.decision))}` +
+            (decision.index !== undefined ? ` index ${decision.index}` : "") +
+            (decision.value !== undefined ? ` value ${decision.value}` : "") +
+            `, which this ${active.prompt.kind ?? "confirm"} question cannot use; it is still waiting`,
+        );
+        return;
+      }
+      this.events.onLog?.("info", `${decision.id} answered ${describeQuestionAnswer(answer)} on the pippi`);
+      active.resolve({ outcome: "answered", answer });
       return;
     }
     // Anything else (unexpected cmd, future firmware events) is just liveness.
@@ -1398,21 +1652,22 @@ export class PippiBridge {
     if (!this.enabled || this.config.approvals === "off") {
       return Promise.resolve("unavailable" as const);
     }
-    if (!this.connected) {
-      // A question that blocks a tool is worth interrupting another session for:
-      // wherever the human is looking, that is where the answer has to be given.
-      // But the radio may simply be off, and a tool call must not be parked behind
-      // it -- so the wait is budgeted, and failures cool off. A claim that lands
-      // later still attaches.
-      // Read before the claim, not after: if the claim is what takes a while, an abort
-      // during it is a human who changed their mind, and that must not be mistaken for
-      // a claim nobody made.
-      const humanInitiated = request.signal === undefined || !request.signal.aborted;
-      await this.claimForApproval(humanInitiated);
-      if (!this.connected) return "unavailable" as const;
-      return this.queueApproval(request);
-    }
-    return this.queueApproval(request);
+    const result = await this.requestQuestion({
+      kind: "confirm",
+      tool: request.tool,
+      hint: request.hint,
+      id: request.id,
+      signal: request.signal,
+      localPrompt:
+        request.localPrompt === undefined
+          ? undefined
+          : async (signal) => {
+              const answer = await request.localPrompt!(signal);
+              if (answer === null || answer === undefined) return null;
+              return { kind: "confirm", approved: answer === true };
+            },
+    });
+    return mapApprovalOutcome(result);
   }
 
   private claimForApproval(humanInitiated = false): Promise<void> {
@@ -1502,9 +1757,143 @@ export class PippiBridge {
     }
   }
 
-  private queueApproval(request: ApprovalRequest): Promise<ApprovalOutcome> {
-    const run = this.gateChain.then(() => this.runApproval(request));
-    // Keep the queue alive even if a single approval rejects.
+  /**
+   * Ask the human anything: yes/no, a choice among alternatives, a number.
+   *
+   * The approval question is one instance of this, and the instance the
+   * device wire was built for; the rest is the same machinery — claim, queue,
+   * mask, device/terminal race, timeout — with an answer vocabulary that is
+   * not a boolean. A kind the firmware cannot draw is never sent to it: the
+   * question goes to the terminal alone, and the log says why once.
+   */
+  async requestQuestion(request: QuestionRequest): Promise<QuestionResult> {
+    if (!this.enabled) return { outcome: "unavailable", why: "the bridge is off" };
+    const kind = request.kind ?? "confirm";
+    const prompt = clampPrompt({
+      id: request.id ?? newPromptId(),
+      kind,
+      tool: request.tool,
+      hint: request.hint,
+      options: request.options,
+      defaultIndex: request.defaultIndex,
+      min: request.min,
+      max: request.max,
+      value: request.value,
+      step: request.step,
+      unit: request.unit,
+    });
+    // The kind that survived the clamp: a select that lost its list is a
+    // confirm now, and only a confirm is something old firmware can draw.
+    const effectiveKind = prompt.kind ?? "confirm";
+    if (!this.deviceSupports(effectiveKind)) {
+      this.noteKindUnsupported(effectiveKind);
+      if (!request.localPrompt) {
+        return {
+          outcome: "unavailable",
+          why: `firmware cannot render ${effectiveKind} questions and no terminal prompt was given`,
+        };
+      }
+      return this.askLocally(request, prompt);
+    }
+    if (!this.connected) {
+      // A question that blocks a tool is worth interrupting another session for:
+      // wherever the human is looking, that is where the answer has to be given.
+      // But the radio may simply be off, and a tool call must not be parked behind
+      // it -- so the wait is budgeted, and failures cool off. A claim that lands
+      // later still attaches.
+      // Read before the claim, not after: if the claim is what takes a while, an abort
+      // during it is a human who changed their mind, and that must not be mistaken for
+      // a claim nobody made.
+      const humanInitiated = request.signal === undefined || !request.signal.aborted;
+      await this.claimForApproval(humanInitiated);
+      if (!this.connected) return { outcome: "unavailable" };
+    }
+    return this.queueQuestion(request, prompt, effectiveKind);
+  }
+
+  /**
+   * Can the pet actually draw this kind — and answer it in the shape its kind
+   * answers in? An unknown firmware version is "no": a question the panel
+   * cannot render must not be sent to it, and confirm is the one kind every
+   * version that speaks this protocol at all can draw.
+   */
+  private deviceSupports(kind: QuestionKind): boolean {
+    if (kind === "confirm") return true;
+    const version = this.lastStatus?.version;
+    if (typeof version !== "string") return false;
+    const cmp = compareVersions(version, QUESTION_KINDS_MIN_FIRMWARE);
+    return cmp !== null && cmp >= 0;
+  }
+
+  private readonly kindUnsupportedNoted = new Set<QuestionKind>();
+
+  /** Once per kind: "the pet cannot draw this" is a fact, not an event per question. */
+  private noteKindUnsupported(kind: QuestionKind): void {
+    if (this.kindUnsupportedNoted.has(kind)) return;
+    this.kindUnsupportedNoted.add(kind);
+    const version = this.lastStatus?.version;
+    this.events.onLog?.(
+      "warn",
+      `firmware ${version ? `v${version}` : "(version unknown)"} cannot render ${kind} questions; ` +
+        `they need v${QUESTION_KINDS_MIN_FIRMWARE}+ and are asked in the terminal instead`,
+    );
+  }
+
+  /**
+   * The terminal-only race, for questions the device cannot draw. No claim and
+   * no queue: there is no pet in the picture, and a question nobody asked the
+   * radio about does not get to interrupt it.
+   */
+  private askLocally(request: QuestionRequest, prompt: Prompt): Promise<QuestionResult> {
+    return new Promise<QuestionResult>((resolve) => {
+      const controller = new AbortController();
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (result: QuestionResult, why = ""): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.lastPromptClosed = `${prompt.id} → ${describeQuestionResult(result)}${why ? ` (${why})` : ""}`;
+        request.signal?.removeEventListener("abort", onAbort);
+        controller.abort();
+        resolve(result);
+      };
+      const onAbort = (): void =>
+        finish({ outcome: "unavailable", why: "pi called off the question" }, "pi called off the question");
+      request.signal?.addEventListener("abort", onAbort, { once: true });
+      // Ref'd, on purpose, for the same reason the device race's timer is: an
+      // awaited question has no other way to end, and a quiet process must not
+      // exit around it.
+      if (this.config.approvalTimeoutMs > 0) {
+        timer = setTimeout(() => finish({ outcome: "timeout" }, "no answer in time"), this.config.approvalTimeoutMs);
+      }
+      void Promise.resolve()
+        .then(() => request.localPrompt!(controller.signal))
+        .then((answer) => {
+          if (answer === null || answer === undefined) return;
+          const decoded = decodeQuestionAnswer(answer, prompt);
+          if (decoded === null) {
+            this.events.onLog?.(
+              "error",
+              `the terminal answered ${prompt.id} with a ${answer.kind}, which this ${prompt.kind ?? "confirm"} question cannot use`,
+            );
+            return;
+          }
+          finish({ outcome: "answered", answer: decoded }, "answered in the terminal");
+        })
+        .catch(() => {
+          /* no local answer; the timeout still applies */
+        });
+    });
+  }
+
+  private queueQuestion(
+    request: QuestionRequest,
+    prompt: Prompt,
+    kind: QuestionKind,
+  ): Promise<QuestionResult> {
+    const run = this.gateChain.then(() => this.runQuestion(request, prompt, kind));
+    // Keep the queue alive even if a single question rejects.
     this.gateChain = run.then(
       () => undefined,
       () => undefined,
@@ -1512,21 +1901,25 @@ export class PippiBridge {
     return run;
   }
 
-  private runApproval(request: ApprovalRequest): Promise<ApprovalOutcome> {
-    if (!this.connected) return Promise.resolve("unavailable");
-    const id = request.id ?? newPromptId();
-    const tool = truncateBytes(oneLine(request.tool), 19);
-    const hint = truncateBytes(oneLine(request.hint), MAX_PROMPT_HINT_BYTES);
+  private runQuestion(
+    request: QuestionRequest,
+    prompt: Prompt,
+    kind: QuestionKind,
+  ): Promise<QuestionResult> {
+    if (!this.connected) {
+      return Promise.resolve({ outcome: "unavailable", why: "the link went down before the question ran" });
+    }
+    const id = prompt.id;
 
-    return new Promise<ApprovalOutcome>((resolve) => {
+    return new Promise<QuestionResult>((resolve) => {
       const controller = new AbortController();
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
 
-      const finish = (outcome: ApprovalOutcome, why = "") => {
+      const finish = (result: QuestionResult, why = ""): void => {
         if (settled) return;
         settled = true;
-        this.lastPromptClosed = `${id} → ${outcome}${why ? ` (${why})` : ""}`;
+        this.lastPromptClosed = `${id} → ${describeQuestionResult(result)}${why ? ` (${why})` : ""}`;
         clearTimeout(timer);
         // The question is answered, so a link that went down underneath it has no more
         // claim on anyone's attention.
@@ -1539,15 +1932,16 @@ export class PippiBridge {
         controller.abort();
         this.activePrompt = undefined;
         this.sendSnapshot(true);
-        resolve(outcome);
+        resolve(result);
       };
       // pi's own abort signal, which is the agent's, not the human's: a new message, an
       // Escape, or anything else that cancels the tool call lands here. It is worth
       // naming in the log because it is the one path where the pippi's answer can arrive
       // for a question this session has already given up on.
-      const onAbort = () => finish("unavailable", "pi called off the tool call");
+      const onAbort = (): void =>
+        finish({ outcome: "unavailable", why: "pi called off the tool call" }, "pi called off the tool call");
 
-      this.activePrompt = { id, tool, hint, resolve: finish };
+      this.activePrompt = { id, prompt, resolve: finish };
       this.promptOnPanel = false;
       this.promptDrawnAt = undefined;
       request.signal?.addEventListener("abort", onAbort, { once: true });
@@ -1573,7 +1967,7 @@ export class PippiBridge {
         // process the loop empties, node exits with the await abandoned, and the session
         // side of an approval waits forever while the device clears its own prompt on
         // schedule. Anything that resolves a promise somebody is holding is a handle.
-        timer = setTimeout(() => finish("timeout", "no answer in time"), this.config.approvalTimeoutMs);
+        timer = setTimeout(() => finish({ outcome: "timeout" }, "no answer in time"), this.config.approvalTimeoutMs);
       }
 
       if (request.localPrompt) {
@@ -1581,7 +1975,15 @@ export class PippiBridge {
           .then(() => request.localPrompt!(controller.signal))
           .then((answer) => {
             if (answer === null || answer === undefined) return;
-            finish(answer ? "once" : "deny", "answered in the terminal");
+            const decoded = decodeQuestionAnswer(answer, prompt);
+            if (decoded === null) {
+              this.events.onLog?.(
+                "error",
+                `the terminal answered ${id} with a ${answer.kind}, which this ${kind} question cannot use`,
+              );
+              return;
+            }
+            finish({ outcome: "answered", answer: decoded }, "answered in the terminal");
           })
           .catch(() => {
             /* no local answer; the device and the timeout still apply */
@@ -1590,13 +1992,13 @@ export class PippiBridge {
     });
   }
 
-  private rejectActivePrompt(outcome: ApprovalOutcome, why: string): void {
+  private rejectActivePrompt(why: string): void {
     const id = this.activePrompt?.id;
     if (id) {
-      this.lastPromptClosed = `${id} → ${outcome} (${why})`;
+      this.lastPromptClosed = `${id} → unavailable (${why})`;
       this.events.onLog?.("warn", `calling off ${id}: ${why}`);
     }
-    this.activePrompt?.resolve(outcome);
+    this.activePrompt?.resolve({ outcome: "unavailable", why });
     this.activePrompt = undefined;
   }
 
@@ -1629,12 +2031,12 @@ export class PippiBridge {
       // should hear that now rather than after a grace nobody could use. (The transport
       // reports a dead link late, so "how long the question was up" is the only evidence this
       // side of the radio has that the question was ever drawn at all.)
-      this.rejectActivePrompt("unavailable", "the link went down before anyone could answer");
+      this.rejectActivePrompt("the link went down before anyone could answer");
       return;
     }
     // The approval timer keeps running. It is the human's deadline for answering, not the
     // radio's, and a second of Bluetooth is not a reason to hand them more time: pausing it
-    // would need the timer hoisted out of `runApproval` into a field and a resume path, for a
+    // would need the timer hoisted out of `runQuestion` into a field and a resume path, for a
     // story ("the radio ate my timeout") nobody acting on the outcome cares about. What the
     // grace adds on top is a second, shorter bound, and it is the one that decides what a
     // pippi that never comes back is called -- `unavailable`, not `timeout`.
@@ -1644,7 +2046,7 @@ export class PippiBridge {
     );
     this.promptGrace = setTimeout(() => {
       this.promptGrace = undefined;
-      this.rejectActivePrompt("unavailable", `the pippi had not come back in ${Math.round(grace / 1000)}s`);
+      this.rejectActivePrompt(`the pippi had not come back in ${Math.round(grace / 1000)}s`);
     }, grace);
   }
 

@@ -35,6 +35,7 @@
     "protocol.ts",
     "simulate.ts",
     "state.ts",
+    "tirith.ts",
     "transport.ts",
     "usage.ts",
     "README.md",

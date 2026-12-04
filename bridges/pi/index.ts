@@ -9,6 +9,8 @@
  *   index.ts      this file — pi events + /pippi command
  *   bridge.ts     session model, snapshot rendering, prompt gate, folder push
  *   approvals.ts  which tool calls deserve an interrupt
+ *   tirith.ts     the approval front end: what an installed tirith engine
+ *                 decides, and where the device's answers get recorded
  *   transport.ts  what a link has to be able to do, and the null one
  *   ble.ts        the real link: BlueZ over D-Bus
  *   bluez.ts      the D-Bus wire format, with no libraries under it
@@ -25,8 +27,13 @@
  * Env:
  *   PI_PIPPI_DISABLE=1                 load but stay off
  *   PI_PIPPI_TRANSPORT=ble|simulate|null
- *   PI_PIPPI_APPROVALS=off|dangerous|all
+ *   PI_PIPPI_APPROVALS=off|dangerous|all|tirith
  *   PI_PIPPI_APPROVAL_TIMEOUT=<sec>    0 waits forever (default 60)
+ *   PI_PIPPI_TIRITH_BIN=<path>         which tirith `approvals: tirith` asks
+ *                                      (default: the first on PATH)
+ *   PI_PIPPI_TIRITH_TIMEOUT=<sec>      per-check timeout for the engine
+ *                                      (default 10; the built-in deny-list
+ *                                      judges the call if it fires)
  *   PI_PIPPI_ON_TIMEOUT=block|allow    default block
  *   PI_PIPPI_RECLAIM=<sec>             how long to chase a pippi that dropped by
  *                                      itself (reset, flash, battery swap) before
@@ -55,14 +62,15 @@ import * as path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { classifyToolCall, parsePolicy, previewInput } from "./approvals.ts";
+import { parsePolicy, previewInput } from "./approvals.ts";
 import { BluezTransport } from "./ble.ts";
-import { askWithDeadline, PippiBridge, type ApprovalOutcome } from "./bridge.ts";
+import { askWithDeadline, buildLocalPrompt, PippiBridge, type ApprovalOutcome, type PromptUi } from "./bridge.ts";
 import { ClaimBoard } from "./claims.ts";
 import { MAX_PROMPT_TAG_BYTES, sanitizeTag, truncateBytes } from "./protocol.ts";
 import { FileStateStore, guessOwner, guessSessionTag } from "./state.ts";
 import { SimTransport } from "./simulate.ts";
 import { NullTransport, type BridgeTransport } from "./transport.ts";
+import { findTirith, resolveGateDecision, resolvePending } from "./tirith.ts";
 import { UsageService, usageReportSpec } from "./usage.ts";
 
 // The stand-in is announced once per distinct spec, not once per poll: the polls
@@ -200,6 +208,19 @@ export default function activate(pi: ExtensionAPI): void {
 
   const disabled = envFlag(process.env.PI_PIPPI_DISABLE);
   const onTimeoutAllow = (process.env.PI_PIPPI_ON_TIMEOUT ?? "block").trim().toLowerCase() === "allow";
+  // The engine's own budget, in the seconds this file uses for its other
+  // timeouts. Floored at one second: a hung checker is an error verdict and the
+  // built-in list judges the call, but "forever" would park every tool call.
+  const tirithTimeoutMs = Math.max(1000, envInt(process.env.PI_PIPPI_TIRITH_TIMEOUT, 10) * 1000);
+  // The first problem with the engine is the one worth telling the human about;
+  // a wedged checker that repeats itself on every tool call would bury the
+  // session. The status line keeps saying which engine is in charge either way.
+  let tirithProblem = "";
+  const noteTirithProblem = (message: string): void => {
+    if (tirithProblem) return;
+    tirithProblem = message;
+    bridgeLog("error", message);
+  };
   // The provider pi reports is a fact about the endpoint; this is a fact about what
   // is on the other end of it. Whitespace-only counts as unset: `PI_PIPPI_PROVIDER=`
   // in a shell profile is somebody meaning "no override", not "draw an empty badge".
@@ -362,21 +383,57 @@ export default function activate(pi: ExtensionAPI): void {
     }
 
     const input = (event.input ?? {}) as Record<string, unknown>;
-    const decision = classifyToolCall(bridge.config.approvals, event.toolName, input, { cwd: ctx.cwd });
-    if (!decision.gate) return undefined;
+    // Under a delegating policy this is tirith's approval workflow with pippi
+    // as its surface: the engine decides what is worth asking, the gate blocks
+    // here while the pet and the terminal ask at once on one clock, and the
+    // answer — an override included, for the verdicts tirith refused to defer —
+    // is recorded back against the pending decision. Everywhere else — the file
+    // tools, codemode, a missing or broken engine — the built-in deny-list
+    // decides. See tirith.ts.
+    const gated = await resolveGateDecision(bridge.config.approvals, event.toolName, input, {
+      cwd: ctx.cwd,
+      signal: ctx.signal,
+      timeoutMs: tirithTimeoutMs,
+      onProblem: noteTirithProblem,
+    });
+    if (gated.kind === "pass") return undefined;
+    const { decision, pendingId } = gated;
+
+    // Record a human answer against the pending registry. Bookkeeping, not
+    // permission: tirith's resolve "grants no execution permission", and the
+    // allow/block returned below is what governs the call.
+    const settle = async (approved: boolean): Promise<void> => {
+      if (!pendingId || gated.bin === undefined) return;
+      const recorded = await resolvePending(
+        gated.bin,
+        pendingId,
+        approved,
+        approved ? "approved on the pippi bridge" : "denied on the pippi bridge",
+      );
+      if (!recorded.ok) {
+        noteTirithProblem(
+          `the pippi answer could not be recorded in the tirith pending registry: ${recorded.error}`,
+        );
+      }
+    };
 
     const preview = truncateBytes(previewInput(event.toolName, input), 200);
-    const localPrompt = ctx.hasUI
+    // The question framework's terminal dialog, the same one a tool bridge
+    // gets: for an approval it renders the text approvals always had. A
+    // non-confirm answer cannot come from a confirm question, but if one ever
+    // does the wrapper reads it as the refusal it cannot vouch for.
+    const askLocally = ctx.hasUI
+      ? buildLocalPrompt(toPromptUi(ctx), {
+          kind: "confirm",
+          tool: decision.tool,
+          hint: preview,
+          risk: decision.risk ?? "policy",
+        }, true)
+      : undefined;
+    const localPrompt = askLocally
       ? async (signal: AbortSignal): Promise<boolean> => {
-          // confirm() resolves false when dismissed with Escape, which is a
-          // refusal. When the device answers first, bridge.ts aborts this
-          // signal and the dialog closes without counting as anything.
-          const answer = await ctx.ui.confirm(
-            `Allow ${decision.tool}?`,
-            `${preview}\n\nWhy: ${decision.risk ?? "policy"}\n\nThe pippi device shows the same prompt: A approves, B denies.`,
-            { signal },
-          );
-          return answer === true;
+          const answer = await askLocally(signal);
+          return answer !== null && answer.kind === "confirm" && answer.approved;
         }
       : undefined;
 
@@ -394,15 +451,25 @@ export default function activate(pi: ExtensionAPI): void {
     });
     renderStatus(ctx);
 
-    if (outcome === "once") return undefined;
+    if (outcome === "once") {
+      await settle(true);
+      return undefined;
+    }
     if (outcome === "deny") {
+      await settle(false);
       return { block: true, reason: `Denied on the pippi device (risk: ${decision.risk ?? decision.tool}).` };
     }
     if (outcome === "timeout") {
+      // Nobody answered: the question stays in the registry rather than being
+      // decided for them, and the block says where it is waiting.
       if (onTimeoutAllow) return undefined;
       return {
         block: true,
-        reason: `No approval within ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s (risk: ${decision.risk ?? "policy"}). Re-run the request, or use /pippi approvals off.`,
+        reason:
+          `No approval within ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s (risk: ${decision.risk ?? "policy"}).` +
+          (pendingId !== undefined
+            ? ` The question stays in the tirith pending registry (${pendingId}); resolve it there, or re-run the request.`
+            : " Re-run the request, or use /pippi approvals off."),
       };
     }
     // "unavailable" means the human was never asked: this session does not hold
@@ -419,12 +486,32 @@ export default function activate(pi: ExtensionAPI): void {
         bridge.config.approvalTimeoutMs,
         ctx.signal,
       );
-      if (answered === true) return undefined;
+      if (answered === true) {
+        await settle(true);
+        return undefined;
+      }
       if (answered === false) {
+        await settle(false);
         return { block: true, reason: `Denied in the terminal (risk: ${decision.risk ?? decision.tool}).` };
       }
       // null: dismissed without a decision. Neither surface may invent one, and a
       // headless-ish dismissal must not deadlock pi either.
+    }
+    // Neither surface reached a decision. When this session holds the pippi with
+    // approvals on, the guard has yielded to the bridge (PI_PIPPI_GUARD_DISARM)
+    // and nothing else stands between the call and the shell -- an unanswered
+    // approval fails closed here rather than becoming an allow. A timeout leaves
+    // the decision in the tirith registry; so does this.
+    if (bridge.guardDisarmed) {
+      return {
+        block: true,
+        reason:
+          "No approval surface was reachable and this session holds the pippi, so the tirith guard yields to it -- failing closed. " +
+          "Press Enter here to take the pet back and re-run, or /pippi approvals off." +
+          (pendingId !== undefined
+            ? ` The decision is still in the tirith pending registry (${pendingId}).`
+            : ""),
+      };
     }
     notify(ctx, "No pippi on this session and no answer in the terminal; letting pi continue.", "warning");
     return undefined;
@@ -494,11 +581,14 @@ export default function activate(pi: ExtensionAPI): void {
         case "approvals": {
           const policy = parsePolicy(rest.join(" "));
           if (!policy) {
-            notify(ctx, `Approvals: ${bridge.config.approvals}. Set with /pippi approvals off|dangerous|all`, "info");
+            notify(ctx, `Approvals: ${approvalsLabel()}. Set with /pippi approvals off|dangerous|all|tirith`, "info");
             break;
           }
           bridge.config.approvals = policy;
           store.save({ approvals: policy });
+          // Approvals off does not drop the link, and the guard-yield export must
+          // not outlive the bridge's ownership of enforcement.
+          bridge.syncGuardDisarm();
           notify(ctx, `Approvals: ${policy}.`, "info");
           renderStatus(ctx);
           break;
@@ -580,7 +670,7 @@ export default function activate(pi: ExtensionAPI): void {
               "/pippi connect [address]   connect (no arg = scan and pick)",
               "/pippi forget              unpair and forget the device",
               "/pippi on|off              enable/disable the bridge",
-              "/pippi approvals <policy>  off | dangerous | all",
+              "/pippi approvals <policy>  off | dangerous | all | tirith",
               "/pippi tag [name]          what this window is called on the pet",
               "/pippi name <name>         rename the pet",
               "/pippi owner [name]        set the owner name",
@@ -610,6 +700,25 @@ export default function activate(pi: ExtensionAPI): void {
     } catch {
       /* headless modes no-op */
     }
+  }
+
+  /**
+   * The policy as the status line should spell it. "tirith" alone does not say
+   * whether an engine is actually there, and "which approvals am I running" is
+   * exactly what /pippi status is for.
+   */
+  function approvalsLabel(): string {
+    const bin = findTirith();
+    if (bridge.config.approvals === "tirith") {
+      return bin ? `tirith (engine: ${bin})` : "tirith (not found — built-in deny-list)";
+    }
+    // The default mode delegates when an engine is installed, and the status
+    // line is where that is discoverable: "dangerous" alone no longer says
+    // which policy is actually judging.
+    if (bridge.config.approvals === "dangerous" && bin) {
+      return `dangerous (tirith front end: ${bin})`;
+    }
+    return bridge.config.approvals;
   }
 
   function renderStatus(ctx?: ExtensionContext): void {
@@ -659,7 +768,7 @@ export default function activate(pi: ExtensionAPI): void {
       }`,
       `Device: up ${status?.sys?.up ?? "?"}s, free heap ${status?.sys?.heap ?? "?"}, fs free ${status?.sys?.fsFree ?? "?"}`,
       `Pet: level ${status?.stats?.lvl ?? "?"}, approved ${status?.stats?.appr ?? 0}, denied ${status?.stats?.deny ?? 0}`,
-      `Approvals: ${bridge.config.approvals}, timeout ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s → ${onTimeoutAllow ? "allow" : "block"}`,
+      `Approvals: ${approvalsLabel()}, timeout ${Math.round(bridge.config.approvalTimeoutMs / 1000)}s → ${onTimeoutAllow ? "allow" : "block"}`,
       // The string the pet draws beside a pending approval, so "which window is
       // asking?" can be answered from the window rather than from the desk.
       `Session tag: ${bridge.config.tag ?? "none (/pippi tag <name>)"}`,
@@ -817,6 +926,21 @@ export function characterName(root: string, files: Array<{ name: string; data: B
     }
   }
   return path.basename(root);
+}
+
+/**
+ * The slice of pi's UI the question framework needs. `ctx.ui` is the real one;
+ * this only narrows it to the three dialogs and lets the framework pass the
+ * race's abort signal through, so a question settled on the device closes its
+ * terminal twin instead of leaving it on screen.
+ */
+function toPromptUi(ctx: ExtensionContext): PromptUi {
+  const ui = ctx.ui as unknown as PromptUi;
+  return {
+    confirm: (title, message, opts) => ui.confirm(title, message, opts),
+    select: (title, options, opts) => ui.select(title, options, opts),
+    input: (title, placeholder, opts) => ui.input(title, placeholder, opts),
+  };
 }
 
 function sleep(ms: number): Promise<void> {

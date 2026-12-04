@@ -1,21 +1,26 @@
 /**
  * Approval policy: which pi tool calls are worth interrupting a human for.
  *
- * Three modes (config.approvals):
+ * Four modes (config.approvals):
  *   off       - never block; the pet only reflects state
  *   dangerous - block calls matching the patterns below (default)
  *   all       - block every tool call the bridge knows about
+ *   tirith    - ask an installed tirith engine which shell commands deserve a
+ *               human (see tirith.ts); the patterns below still judge the file
+ *               tools, and still judge everything when tirith is not there
  *
  * "dangerous" is deliberately a deny-list rather than a sandbox: pi still owns
  * its own safety story. This exists so the device buttons mean something, and
- * so a walk-away session has a choke point.
+ * so a walk-away session has a choke point. "tirith" delegates that judgement
+ * to an engine with a policy and a threat database; the deny-list here is the
+ * fallback that makes the delegation safe to switch on.
  */
 
 import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
-export type ApprovalPolicy = "off" | "dangerous" | "all";
+export type ApprovalPolicy = "off" | "dangerous" | "all" | "tirith";
 
 export interface GateDecision {
   gate: boolean;
@@ -498,9 +503,15 @@ export function classifyToolCall(
 ): GateDecision {
   const tool = TOOL_LABELS[toolName] ?? toolName;
   const hint = previewInput(toolName, input);
-  if (policy === "off" || !GATEABLE.has(toolName)) return { gate: false, tool, hint };
+  // "tirith" delegates the shell tools to the engine, which asks tirith before
+  // calling in here; what still reaches this function under that policy is the
+  // file tools, codemode, and every call the engine could not answer. "dangerous"
+  // is the policy those get — the delegation is a layer on top of the deny-list,
+  // not a replacement for the parts of it that do not overlap.
+  const effective = policy === "tirith" ? "dangerous" : policy;
+  if (effective === "off" || !GATEABLE.has(toolName)) return { gate: false, tool, hint };
 
-  if (policy === "all") return { gate: true, tool, hint, risk: "approvals=all" };
+  if (effective === "all") return { gate: true, tool, hint, risk: "approvals=all" };
 
   // The shell and its two stand-ins: nothing here is dangerous by name, only by
   // what was passed. An ordinary `bash`, `process start` or `codemode` call matches
@@ -548,5 +559,43 @@ export function parsePolicy(value: string | undefined): ApprovalPolicy | undefin
   if (normalised === "off" || normalised === "none") return "off";
   if (normalised === "dangerous" || normalised === "risky") return "dangerous";
   if (normalised === "all" || normalised === "every") return "all";
+  if (normalised === "tirith") return "tirith";
   return undefined;
 }
+
+/**
+ * The label and preview a prompt would show, without any policy's opinion.
+ * The tirith mapping needs these to fill a GateDecision the engine decides;
+ * building them here keeps the tool-name table in one file.
+ */
+export function describeToolCall(
+  toolName: string,
+  input: Record<string, unknown>,
+): { tool: string; hint: string } {
+  return { tool: TOOL_LABELS[toolName] ?? toolName, hint: previewInput(toolName, input) };
+}
+
+/**
+ * The shell command a tool call carries, for engines that judge commands
+ * rather than patterns. `bash` and `process` both take one; `codemode` is
+ * deliberately absent — its payload is JavaScript, and a command engine parses
+ * shell, so a codemode script stays with the text scan in SHELL_BODIED. File
+ * tools carry paths, which no command engine judges.
+ */
+export function shellCommandOf(toolName: string, input: Record<string, unknown>): string | undefined {
+  const fields = COMMAND_FIELDS[toolName];
+  if (!fields) return undefined;
+  const command = fields.map((f) => asString(input[f])).filter((v): v is string => !!v).join("\n");
+  // Whitespace-only is no command: the caller's built-in path judges it, which
+  // is where an empty `bash` call has always landed.
+  return command.trim().length > 0 ? command : undefined;
+}
+
+/**
+ * The shell-bodied tools whose payload is a real command string, tied to the
+ * field list the text scan uses so the two can never drift apart.
+ */
+const COMMAND_FIELDS: Record<string, string[]> = {
+  bash: SHELL_BODIED.bash,
+  process: SHELL_BODIED.process,
+};

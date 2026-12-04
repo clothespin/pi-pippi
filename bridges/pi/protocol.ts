@@ -53,6 +53,23 @@ export const MAX_PROMPT_HINT_BYTES = 43;
  * and it is the device's field (src/data.h promptTag[8]) that decides it.
  */
 export const MAX_PROMPT_TAG_BYTES = 7;
+/**
+ * A select question cycles on the device one option at a time; the list is a
+ * handful of short labels, not a menu. Six is the ceiling the panel can draw
+ * without becoming a list the human scrolls past instead of reads.
+ */
+export const MAX_PROMPT_OPTIONS = 6;
+/** One option's label budget: the device draws options where the hint goes. */
+export const MAX_PROMPT_OPTION_BYTES = 24;
+/** A number's unit suffix is drawn beside the value; it is not a sentence. */
+export const MAX_PROMPT_UNIT_BYTES = 8;
+/**
+ * The firmware that can draw a select or a number and answer with `choice` /
+ * `value`. Until a release carries question kinds, the bridge keeps those
+ * questions in the terminal rather than sending a panel a list it cannot
+ * cycle. Bump with the firmware, and only with it.
+ */
+export const QUESTION_KINDS_MIN_FIRMWARE = "0.2.0";
 
 /**
  * The badge key on the wire. Fifteen because the device stores it in a fixed
@@ -305,8 +322,22 @@ export const MAX_USAGE_TAG_BYTES = 6;
  */
 export const MAX_MONEY_MINOR = 99_999_999;
 
+/**
+ * What a question on the device is asking, and how its answer comes back.
+ *
+ * `confirm` is the approval shape the protocol was built with, and the wire
+ * keeps it that way: an absent `kind` is a confirm, so a v1 bridge and v1
+ * firmware see exactly the bytes they always did. `select` and `number` are
+ * the general questions a tool bridge can ask — choose among alternatives,
+ * or settle on a value — and only firmware that knows them (see
+ * QUESTION_KINDS_MIN_FIRMWARE) is ever sent one: an older panel would draw a
+ * list it cannot cycle and answer with once/deny for it.
+ */
+export type PromptKind = "confirm" | "select" | "number";
+
 export interface Prompt {
   id: string;
+  kind?: PromptKind;
   tool: string;
   hint: string;
   /**
@@ -315,6 +346,20 @@ export interface Prompt {
    * a bridge that sends none leaves the approval line as it always looked.
    */
   tag?: string;
+  /**
+   * `select`: the alternatives, in cycle order. At least two survive the
+   * clamp or the question degrades to a confirm — a list of one is a statement,
+   * not a question.
+   */
+  options?: string[];
+  /** `select`: where the device's cursor starts (0-based, clamped). */
+  defaultIndex?: number;
+  /** `number`: bounds, current value, increment, and a short suffix ("ms"). */
+  min?: number;
+  max?: number;
+  value?: number;
+  step?: number;
+  unit?: string;
 }
 
 /** One-shot event for a finished turn (Anthropic-style content blocks). */
@@ -332,11 +377,20 @@ export interface DeviceAck {
   data?: Record<string, unknown>;
 }
 
-/** Device -> bridge permission decision (src/main.cpp BtnA/BtnB handlers). */
+/** Device -> bridge question decision (src/main.cpp BtnA/BtnB handlers). */
 export interface PermissionDecision {
   cmd: "permission";
   id: string;
-  decision: "once" | "deny";
+  /**
+   * `once`/`deny` answer a confirm; `choice` answers a select with the
+   * 0-based `index` the device settled on; `value` answers a number with the
+   * `value` the device settled on. An older bridge only ever sees the first
+   * two, and a decision that does not match the open question's kind is
+   * ignored rather than guessed at.
+   */
+  decision: "once" | "deny" | "choice" | "value";
+  index?: number;
+  value?: number;
 }
 
 export function byteLength(value: string): number {
@@ -449,17 +503,92 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
     clamped.provider = truncateBytes(oneLine(snapshot.provider), MAX_PROVIDER_BYTES);
   }
   if (snapshot.prompt) {
-    clamped.prompt = {
-      id: truncateBytes(snapshot.prompt.id, MAX_PROMPT_ID_BYTES),
-      tool: truncateBytes(oneLine(snapshot.prompt.tool), MAX_PROMPT_TOOL_BYTES),
-      hint: truncateBytes(oneLine(snapshot.prompt.hint), MAX_PROMPT_HINT_BYTES),
-    };
-    // Omit rather than send "": an empty tag and no tag should not be two
-    // different things on the wire, and the device clears its field on absent.
-    const tag = sanitizeTag(snapshot.prompt.tag ?? "");
-    if (tag) clamped.prompt.tag = tag;
+    clamped.prompt = clampPrompt(snapshot.prompt);
   }
   return clamped;
+}
+
+/**
+ * One prompt, within every budget the device has for one.
+ *
+ * The bridge clamps with this when a question is asked, so what the device
+ * receives, what an answer is validated against, and what the terminal dialog
+ * offers are the same three things. `kind` is sent only when it is not the
+ * wire's default: an absent kind is a confirm, which is what keeps the v1
+ * approval bytes v1 bytes.
+ */
+export function clampPrompt(prompt: Prompt): Prompt {
+  const clamped: Prompt = {
+    id: truncateBytes(prompt.id, MAX_PROMPT_ID_BYTES),
+    tool: truncateBytes(oneLine(prompt.tool), MAX_PROMPT_TOOL_BYTES),
+    hint: truncateBytes(oneLine(prompt.hint), MAX_PROMPT_HINT_BYTES),
+  };
+  if (prompt.kind === "select") {
+    const options = clampPromptOptions(prompt.options);
+    // A select with fewer than two usable options is a confirm wearing a
+    // costume: it degrades to one rather than shipping a list the device
+    // cannot cycle.
+    if (options !== undefined) {
+      clamped.kind = "select";
+      clamped.options = options;
+      if (typeof prompt.defaultIndex === "number" && Number.isFinite(prompt.defaultIndex)) {
+        clamped.defaultIndex = Math.max(0, Math.min(options.length - 1, Math.round(prompt.defaultIndex)));
+      }
+    }
+  } else if (prompt.kind === "number") {
+    clamped.kind = "number";
+    clampNumberFields(prompt, clamped);
+  }
+  // Omit rather than send "": an empty tag and no tag should not be two
+  // different things on the wire, and the device clears its field on absent.
+  const tag = sanitizeTag(prompt.tag ?? "");
+  if (tag) clamped.tag = tag;
+  return clamped;
+}
+
+/** Cleaned option labels, or undefined when fewer than two survive. */
+function clampPromptOptions(options: unknown): string[] | undefined {
+  if (!Array.isArray(options)) return undefined;
+  const cleaned: string[] = [];
+  for (const option of options) {
+    if (typeof option !== "string") continue;
+    const text = truncateBytes(oneLine(option), MAX_PROMPT_OPTION_BYTES);
+    if (!text) continue;
+    cleaned.push(text);
+    if (cleaned.length >= MAX_PROMPT_OPTIONS) break;
+  }
+  return cleaned.length >= 2 ? cleaned : undefined;
+}
+
+/**
+ * A number question's fields, finite and ordered.
+ *
+ * Integers only: the device draws a value and steps it, and a fraction is a
+ * slider the panel cannot represent yet. An inverted or empty range is dropped
+ * rather than fixed — a question with no bounds the bridge can vouch for is
+ * the caller's to re-ask, not the clamp's to invent.
+ */
+function clampNumberFields(source: Prompt, target: Prompt): void {
+  const finite = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  let min = finite(source.min);
+  let max = finite(source.max);
+  if (min !== undefined && max !== undefined && min >= max) {
+    min = undefined;
+    max = undefined;
+  }
+  if (min !== undefined) target.min = Math.round(min);
+  if (max !== undefined) target.max = Math.round(max);
+  const value = finite(source.value);
+  if (value !== undefined) {
+    const lo = target.min ?? Number.NEGATIVE_INFINITY;
+    const hi = target.max ?? Number.POSITIVE_INFINITY;
+    target.value = Math.round(Math.min(hi, Math.max(lo, value)));
+  }
+  const step = finite(source.step);
+  if (step !== undefined && step >= 1) target.step = Math.round(step);
+  const unit = typeof source.unit === "string" ? source.unit : undefined;
+  if (unit) target.unit = truncateBytes(oneLine(unit), MAX_PROMPT_UNIT_BYTES);
 }
 
 /**
