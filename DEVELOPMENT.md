@@ -95,8 +95,9 @@ protocol.
 ## ASCII pets
 
 Eighteen pets, each with seven animations (sleep, idle, busy, attention,
-celebrate, dizzy, heart). Menu → "next pet" cycles them with a counter.
-Choice persists to NVS.
+celebrate, dizzy, heart), plus the two phase faces a GIF pack may supply for
+`busy` (`busy_prefill`, `busy_decode`). Menu → "next pet" cycles them with a
+counter. Choice persists to NVS.
 
 ## GIF pets
 
@@ -211,15 +212,23 @@ chip check, so the tool refuses to guess which one is on the cable.
 
 ## The seven states
 
-| State       | Trigger                     | Feel                        |
-| ----------- | --------------------------- | --------------------------- |
-| `sleep`     | bridge not connected        | eyes closed, slow breathing |
-| `idle`      | connected, nothing urgent   | blinking, looking around    |
-| `busy`      | sessions actively running   | sweating, working           |
-| `attention` | approval pending            | alert, solid status LED     |
-| `celebrate` | level up (every 50K tokens) | confetti, bouncing          |
-| `dizzy`     | you shook the device        | spiral eyes, wobbling       |
-| `heart`     | approved in under 5s        | floating hearts             |
+| State           | Trigger                     | Feel                        |
+| --------------- | --------------------------- | --------------------------- |
+| `sleep`         | bridge not connected        | eyes closed, slow breathing |
+| `idle`          | connected, nothing urgent   | blinking, looking around    |
+| `busy`          | sessions actively running   | sweating, working           |
+| `busy_prefill`  | `busy` while `phase=prefill`| reading the prompt          |
+| `busy_decode`   | `busy` while `phase=decode` | writing the answer          |
+| `attention`     | approval pending            | alert, solid status LED     |
+| `celebrate`     | level up, or a call that returned (one loop) | confetti, bouncing |
+| `dizzy`         | you shook the device, or a call that failed (one loop) | spiral eyes, wobbling |
+| `heart`         | approved in under 5s        | floating hearts             |
+
+`busy_prefill` and `busy_decode` are optional manifest keys: a pack without them
+renders plain `busy`, the same way an older bridge sending no `phase` still gets
+the LED's slow cycle. The celebrate/dizzy one-shots for a finished call arrive as
+the snapshot's `event` field, which is an edge, not a state — see the protocol
+reference.
 
 States are driven entirely by the agent-neutral heartbeat snapshot
 documented in [REFERENCE.md](docs/REFERENCE.md) — any bridge that can produce
