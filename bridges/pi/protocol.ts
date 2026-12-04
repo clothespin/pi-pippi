@@ -229,6 +229,16 @@ export interface Snapshot {
    */
   phase?: Phase;
   /**
+   * A tool call that just finished: `tool_ok` when it returned, `tool_fail`
+   * when it errored. The pet answers with one loop of `celebrate` or `dizzy`
+   * — an edge, not a state, so a snapshot that omits it means "no new call",
+   * exactly as an absent `phase` means nothing is in flight. The bridge clears
+   * it after the snapshot that carries it, so a keepalive cannot re-fire the
+   * gag; an older firmware ignores the key and keeps celebrating on
+   * `completed`.
+   */
+  event?: ToolEvent;
+  /**
    * Provider allowance or balance, from the usage protocol on pi's event bus.
    * Omitted when there is no such service in this session, which is the normal
    * state of things and not an error: no service, no row.
@@ -252,6 +262,7 @@ export interface Snapshot {
 }
 
 export type Phase = "prefill" | "decode";
+export type ToolEvent = "tool_ok" | "tool_fail";
 
 /**
  * What the other half of the desk costs, as the pet's usage rows.
@@ -490,6 +501,11 @@ export function clampSnapshot(snapshot: Snapshot): Snapshot {
   // how "no phase" travels, which is why there is no else branch here.
   if (snapshot.phase === "prefill" || snapshot.phase === "decode") {
     clamped.phase = snapshot.phase;
+  }
+  // Enumerated like `phase`: the firmware switches on the string, and absent is
+  // the only way to say "no call finished", so there is no else branch.
+  if (snapshot.event === "tool_ok" || snapshot.event === "tool_fail") {
+    clamped.event = snapshot.event;
   }
   const usage = snapshot.usage ? clampUsage(snapshot.usage) : undefined;
   // An empty list and no usage at all are the same message, and it is "no rows":

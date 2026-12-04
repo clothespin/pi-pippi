@@ -489,6 +489,27 @@ test("snapshots are coalesced within minSnapshotGapMs", async () => {
   await bridge.stop();
 });
 
+test("a finished tool call is a one-shot event on the wire", async () => {
+  const { bridge, transport, start } = makeBridge();
+  await start();
+  await transport.connect();
+  transport.clear();
+  bridge.noteToolStart("a", "bash", "ls");
+  bridge.noteToolEnd("a", false);
+  await tick(140);
+  assert.equal(transport.snapshots().at(-1)?.event, "tool_ok");
+  // Spent: the edge belongs to the snapshot that carried it, so a keepalive or
+  // any later change must not make the pet celebrate twice.
+  bridge.noteAgentStart();
+  await tick(140);
+  assert.equal(transport.snapshots().at(-1)?.event, undefined);
+  bridge.noteToolStart("b", "bash", "false");
+  bridge.noteToolEnd("b", true);
+  await tick(140);
+  assert.equal(transport.snapshots().at(-1)?.event, "tool_fail");
+  await bridge.stop();
+});
+
 test("nothing is written while disconnected", () => {
   const { bridge, transport } = makeBridge();
   bridge.noteAgentStart();

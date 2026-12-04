@@ -30,6 +30,7 @@ import {
   type Prompt,
   type PromptKind,
   type Snapshot,
+  type ToolEvent,
   type TurnEvent,
   type UsageInfo,
   clampPrompt,
@@ -523,6 +524,10 @@ export class PippiBridge {
   private sessionOpen = false;
   private running = false;
   private completed = false;
+  // The last tool call to finish, waiting for the next snapshot to carry it.
+  // Transient like `phase`: published once, then cleared, because the event is
+  // the call ending — not something the pet should replay on every keepalive.
+  private toolEvent?: ToolEvent;
   private stopped = false;
   private uiPrompt = false;
   private uiPromptLabel = "";
@@ -1001,8 +1006,13 @@ export class PippiBridge {
   noteToolEnd(toolCallId: string, isError: boolean): void {
     const row = this.tools.get(toolCallId);
     this.tools.delete(toolCallId);
+    // Both outcomes are an event worth a face; only the failure is worth a
+    // transcript line, which is why the entry push stays inside the old guard.
+    this.toolEvent = isError ? "tool_fail" : "tool_ok";
     if (row && isError) {
       this.pushEntry(`✗ ${row.name} failed`);
+      this.markDirty();
+    } else {
       this.markDirty();
     }
   }
@@ -1213,6 +1223,8 @@ export class PippiBridge {
       prefill: this.meanRate(this.prefillSamples),
       decode: this.meanRate(this.decodeSamples),
       phase: this.responsePhase(),
+      // The edge as it stands: sendSnapshot clears it once the line is written.
+      event: this.toolEvent,
       provider: this.providerKey,
       // The usage row is absent rather than zeroed when this session has no usage
       // service, which is the ordinary case and not a failure: the device draws no
@@ -1274,6 +1286,10 @@ export class PippiBridge {
     this.lastSnapshotAt = Date.now();
     const line = encodeSnapshot(this.buildSnapshot());
     this.transport.write(line);
+    // Written, not merely composed: the call's ending has reached the panel, so
+    // the edge is spent. Clearing on the write (not inside buildSnapshot) keeps
+    // the snapshot a pure read that two callers cannot drain.
+    this.toolEvent = undefined;
     // Written, not merely composed: this is the point at which the panel has the question
     // and a press on it means something. `buildSnapshot` puts the live prompt in its own
     // snapshots, so the id is the test -- an old question in a late snapshot must not
