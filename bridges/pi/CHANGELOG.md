@@ -40,6 +40,21 @@
   `regex (deny N, allow M)`). `PI_PIPPI_TIRITH_BIN` /
   `PI_PIPPI_TIRITH_TIMEOUT` tune it. `tirith-guard` in the same session is no
   longer a conflict: see the guard-yield contract below.
+- **Multi-line commands find their pending entry.** `command_redacted` is the
+  command with secrets rewritten in place (`$(…)` → `[REDACTED:…]`, `~/x` →
+  `[REDACTED:path]`) cut at exactly 120 characters, newlines included — so the
+  exact `record.command_redacted === command` comparison missed every deferred
+  call longer than the cap, which is most of what an agent writes, and the
+  human's answer was never recorded: the entry just stayed "pending". An entry
+  is now associated when the stored string is a prefix of the command, or — when
+  a secret was redacted before the cut, so length no longer lines up — when the
+  untouched text before its first `[REDACTED` marker is a prefix of it
+  (`redactedPrefixOf`). The head must clear 16 characters of real command:
+  a match in the permissive direction resolves somebody else's decision, while a
+  missed one only leaves an entry open. Exact equality still wins at any length,
+  and newest-first is unchanged. Verified against the engine: a 218-character
+  multi-line `sudo` call now yields a `pendingId` and `tirith pending resolve`
+  closes it.
 - **Guard-yield contract.** While a session holds the pippi link with approvals
   on, the bridge exports `PI_PIPPI_GUARD_DISARM=1`, and clears it on link-loss,
   displacement, `/pippi off`, `/pippi approvals off`, and shutdown — so the

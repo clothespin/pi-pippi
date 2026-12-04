@@ -28,10 +28,12 @@
  *
  * The pending registry carries no link back to the check that created an
  * entry (the verdict JSON has no id), so an entry is associated by its
- * `command_redacted` matching the command that was checked, newest first. A
- * command whose redacted form differs from what was sent — embedded secrets —
- * cannot be associated; it is still asked, and the answer simply is not
- * recorded in the registry.
+ * `command_redacted` being the stored form of the command that was checked,
+ * newest first. The engine rewrites secrets in place and cuts the result at 120
+ * characters, so "the stored form of" is a prefix question with an evidence
+ * floor (`redactedPrefixOf`): a multi-line or otherwise long command matches its
+ * own entry even when a secret was redacted near the front. A call that matches
+ * nothing is still asked; the answer simply is not recorded in the registry.
  *
  * Mapping decisions worth knowing before editing:
  *  - Every rejection is an override question, not a silent verdict. In the
@@ -322,9 +324,9 @@ export async function resolvePending(
  *
  * The registry is the only link between a deferred block and a human answer,
  * and the check that created the entry does not name it, so the association is
- * by `command_redacted`: exact match, unresolved, newest first. Commands are
- * recorded redacted, so one with embedded secrets will not match — the caller
- * still asks, it just cannot record the answer.
+ * by `command_redacted`, newest first. Matching it is prefix work, not equality
+ * — see `redactedPrefixOf` for what the engine does to the stored string and
+ * why an exact comparison loses almost every multi-line command.
  */
 export async function findPendingId(
   bin: string,
@@ -348,13 +350,61 @@ export async function findPendingId(
     return (
       typeof record.id === "string" &&
       record.status === "pending" &&
-      record.command_redacted === command
+      typeof record.command_redacted === "string" &&
+      redactedPrefixOf(record.command_redacted, command)
     );
   });
   if (matches.length === 0) return undefined;
   // ISO-8601 with a fixed offset sorts lexicographically = chronologically.
   matches.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
   return matches[0].id as string;
+}
+
+/**
+ * The shortest real command whose 16-character head could stand for a longer
+ * one, so prefix matching never answers for a call nobody made. Shorter than
+ * this, exact equality is the only association — the cost of which is one
+ * entry that stays pending, never a wrong `resolve`.
+ */
+const MIN_PREFIX_EVIDENCE = 16;
+
+/**
+ * Can `redacted` — what tirith stored for the check of `sent` — be the stored
+ * form of exactly this command?
+ *
+ * Measured against the engine (`tirith 0.5.0`, `check --defer`): `command_redacted`
+ * is the command with secrets rewritten in place — `$(…)` becomes `[REDACTED:…]`,
+ * `~/x` becomes `[REDACTED:path]`, an `AWS_SECRET_ACCESS_KEY=…` value becomes
+ * `[REDACTED:web3_secret]` — and the result is cut at exactly 120 characters.
+ * Newlines survive, so a multi-line command longer than the cap is stored as its
+ * first 120 characters: the exact comparison this used to make lost every one,
+ * which left a real deferred decision — and the human's answer to it — dangling
+ * in the registry as "pending" forever. Long single-line commands were cut the
+ * same way; multi-line just made it routine.
+ *
+ * So the stored string is a prefix of the command *as redacted*, and two shapes
+ * follow. With no marker in it, it is literally a prefix of `sent`. With markers,
+ * rewriting changed its length against `sent`, so no string-prefix relation holds
+ * across the first marker — but everything before that first marker is untouched
+ * text, and that head is still a prefix of `sent`. Matching the head is what
+ * associates a long command carrying an early secret; the marker's own position
+ * is then implied by the head's, so nothing about where the cut happened is
+ * trusted.
+ *
+ * Evidence rules, deliberately one-sided: a match wrong in the permissive
+ * direction resolves somebody else's pending decision, while a match missed only
+ * leaves an entry open (and logs). So the head must clear MIN_PREFIX_EVIDENCE
+ * characters of real command. A stored string can end up *longer* than the
+ * command it came from — `[REDACTED:web3_secret]` is roomier than the secret it
+ * replaced — which is another reason length comparisons are not the test; only
+ * the head's prefix relation to `sent` is.
+ */
+export function redactedPrefixOf(redacted: string, sent: string): boolean {
+  if (redacted === sent) return true;
+  const marker = redacted.indexOf("[REDACTED");
+  const head = marker === -1 ? redacted : redacted.slice(0, marker);
+  if (head.length < MIN_PREFIX_EVIDENCE) return false;
+  return sent.startsWith(head);
 }
 
 export interface TirithCheckOptions {
